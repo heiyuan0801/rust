@@ -178,6 +178,7 @@ async fn fetch_feed_json(url: Url) -> Result<Value, ApiError> {
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
+        .user_agent(crate::fleet::UA_HERMES)
         .build()
         .map_err(|_| ApiError::internal())?;
     let resp = client

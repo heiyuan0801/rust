@@ -310,13 +310,14 @@ impl Plan {
         } else {
             r.reason
         };
-        let (client, redactions, api_key) = if self.preview {
-            (self.state.http.clone(), vec![], String::new())
+        let (client, redactions, has_custom_ua, api_key) = if self.preview {
+            (self.state.http.clone(), vec![], false, String::new())
         } else {
-            let (client, redactions) = site.transport(&self.state)?;
+            let (client, redactions, has_custom_ua) = site.transport(&self.state)?;
             (
                 client,
                 redactions,
+                has_custom_ua,
                 self.state.vault.open(&key.secret, &site.base)?,
             )
         };
@@ -335,6 +336,7 @@ impl Plan {
             model: actual.clone(),
             protocol: site.opts.protocol.clone(),
             api_key,
+            has_custom_ua,
             client,
             redactions,
             base_url: if endpoint == 0 {

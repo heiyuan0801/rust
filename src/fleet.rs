@@ -17,6 +17,33 @@ use std::{
     time::Duration,
 };
 
+pub(crate) const UA_CODEX: &str = "codex_cli_rs/0.114.0 (Mac OS 15.4.0; arm64) Apple_Terminal";
+pub(crate) const UA_CLAUDE: &str = "claude-cli/2.1.76 (external, cli)";
+pub(crate) const UA_DEEPSEEK: &str = "DeepSeek-CLI/1.2.0 OpenAI/Python 1.97.0";
+pub(crate) const UA_HERMES: &str = "Hermes-Agent/0.6.0 (Mac OS 15.4.0; arm64)";
+pub(crate) const DEFAULT_USER_AGENT: &str = UA_CODEX;
+
+/// Pick a realistic mainstream client User-Agent matching the target protocol
+/// and model (Codex, Claude Code, DeepSeek, or Hermes) unless overridden.
+pub(crate) fn user_agent_for(protocol: &str, model: &str) -> &'static str {
+    let m = model.to_ascii_lowercase();
+    if protocol == "anthropic" || m.contains("claude") {
+        UA_CLAUDE
+    } else if m.contains("deepseek") {
+        UA_DEEPSEEK
+    } else if protocol == "responses"
+        || m.contains("codex")
+        || m.starts_with("gpt-")
+        || m.starts_with("o1")
+        || m.starts_with("o3")
+        || m.starts_with("o4")
+    {
+        UA_CODEX
+    } else {
+        UA_HERMES
+    }
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/upstreams/{id}/options", get(info).put(update))
@@ -173,6 +200,7 @@ impl Transport {
             value.set_sensitive(true);
             headers.insert(k, value);
         }
+        let has_ua = headers.contains_key(reqwest::header::USER_AGENT);
         let mut client = reqwest::Client::builder()
             .no_proxy()
             .retry(reqwest::retry::never())
@@ -180,6 +208,9 @@ impl Transport {
             .connect_timeout(Duration::from_secs(10))
             .pool_idle_timeout(Duration::from_secs(60))
             .default_headers(headers);
+        if !has_ua {
+            client = client.user_agent(DEFAULT_USER_AGENT);
+        }
         if !self.proxy.is_empty() {
             let url =
                 url::Url::parse(&self.proxy).map_err(|_| ApiError::bad("Invalid proxy URL"))?;
@@ -205,6 +236,18 @@ fn read_transport(s: &AppState, base: &str, data: Option<&[u8]>) -> Result<Trans
             .map_err(|_| ApiError::internal()),
     }
 }
+pub(crate) fn has_custom_user_agent(
+    s: &AppState,
+    base: &str,
+    data: Option<&[u8]>,
+) -> Result<bool, ApiError> {
+    let transport = read_transport(s, base, data)?;
+    Ok(transport
+        .headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("user-agent")))
+}
+
 pub(crate) fn redactions(
     s: &AppState,
     base: &str,
@@ -444,4 +487,66 @@ pub async fn tick(s: &AppState, force: bool) -> Result<Vec<Value>, ApiError> {
 }
 async fn sync_all(State(s): State<AppState>) -> Reply {
     Ok(Json(json!({"data":tick(&s,true).await?})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderMap;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn custom_transport_sets_default_user_agent_and_respects_override() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let app = Router::new().route(
+                "/ua",
+                get(|headers: HeaderMap| async move {
+                    headers
+                        .get(reqwest::header::USER_AGENT)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned()
+                }),
+            );
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let default_client = Transport::default().client().unwrap();
+        let ua = default_client
+            .get(format!("http://{addr}/ua"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(ua, DEFAULT_USER_AGENT);
+        assert_eq!(user_agent_for("openai", "gpt-6.3-astra"), UA_CODEX);
+        assert_eq!(user_agent_for("responses", "codex-auto-review"), UA_CODEX);
+        assert_eq!(user_agent_for("anthropic", "claude-sonnet-4-6"), UA_CLAUDE);
+        assert_eq!(user_agent_for("openai", "claude-opus-4-6"), UA_CLAUDE);
+        assert_eq!(user_agent_for("openai", "deepseek-v4.1-flash"), UA_DEEPSEEK);
+        assert_eq!(user_agent_for("openai", "glm-5.3-flash"), UA_HERMES);
+
+        let mut headers = BTreeMap::new();
+        headers.insert("User-Agent".into(), "custom-agent/1.0".into());
+        let custom_client = Transport {
+            proxy: String::new(),
+            headers,
+        }
+        .client()
+        .unwrap();
+        let custom_ua = custom_client
+            .get(format!("http://{addr}/ua"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(custom_ua, "custom-agent/1.0");
+        srv.abort();
+    }
 }

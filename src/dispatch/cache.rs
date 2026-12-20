@@ -65,16 +65,16 @@ pub(super) struct Station {
     pub keys: Vec<Credential>,
     pub multi: bool,
     transport: Option<Vec<u8>>,
-    connection: OnceLock<(reqwest::Client, Vec<String>)>,
+    connection: OnceLock<(reqwest::Client, Vec<String>, bool)>,
 }
 impl Station {
     pub(super) fn visible(&self, access: &crate::meter::Access) -> bool {
         self.enabled && self.keys.iter().any(|k| k.enabled) && access.weight(self.id).is_some()
     }
 
-    pub fn transport(&self, s: &AppState) -> Result<(reqwest::Client, Vec<String>), ApiError> {
+    pub fn transport(&self, s: &AppState) -> Result<(reqwest::Client, Vec<String>, bool), ApiError> {
         let Some(raw) = self.transport.as_deref() else {
-            return Ok((s.http.clone(), Vec::new()));
+            return Ok((s.http.clone(), Vec::new(), false));
         };
         if let Some(c) = self.connection.get() {
             return Ok(c.clone());
@@ -82,6 +82,7 @@ impl Station {
         let conn = (
             fleet::client(s, &self.base, Some(raw))?,
             fleet::redactions(s, &self.base, Some(raw))?,
+            fleet::has_custom_user_agent(s, &self.base, Some(raw))?,
         );
         Ok(self.connection.get_or_init(|| conn).clone())
     }

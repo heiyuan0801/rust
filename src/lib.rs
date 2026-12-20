@@ -79,6 +79,7 @@ pub struct Candidate {
     pub id: i64,
     pub base_url: String,
     pub api_key: String,
+    pub(crate) has_custom_ua: bool,
     pub(crate) redactions: Vec<String>,
     pub(crate) decision: catalog::Decision,
 }
@@ -184,7 +185,7 @@ pub async fn initialize(home: &FsPath) -> Result<(AppState, JoinHandle<()>)> {
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .pool_idle_timeout(Duration::from_secs(60))
-        .user_agent(concat!("wangguan-rs/", env!("CARGO_PKG_VERSION")))
+        .user_agent(fleet::DEFAULT_USER_AGENT)
         .build()?;
     let (runtime, writer) = catalog::Runtime::start(db.clone());
     Ok((

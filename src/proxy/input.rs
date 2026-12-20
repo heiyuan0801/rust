@@ -685,6 +685,12 @@ impl Input {
             "gemini" => builder.header("x-goog-api-key", &c.api_key),
             _ => builder.bearer_auth(&c.api_key),
         };
+        if !c.has_custom_ua {
+            builder = builder.header(
+                header::USER_AGENT,
+                crate::fleet::user_agent_for(&c.protocol, &c.model),
+            );
+        }
         if self.method == Method::POST {
             if image_bridge {
                 let uploads = self
