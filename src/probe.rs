@@ -88,10 +88,7 @@ pub(crate) async fn run(
                 "application/json"
             },
         )
-        .header(
-            header::USER_AGENT,
-            crate::fleet::user_agent_for(endpoint, model),
-        )
+        .header(header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
         .header(header::ACCEPT_ENCODING, "identity")
         .timeout(TIMEOUT)
         .send()
@@ -156,7 +153,8 @@ fn inspect_stream(bytes: &[u8], endpoint: &str) -> &'static str {
         }
         match endpoint {
             "chat" => {
-                seen |= has_text(&v["choices"][0]["delta"]["content"]);
+                seen |= has_text(&v["choices"][0]["delta"]["content"])
+                    || has_text(&v["choices"][0]["delta"]["reasoning_content"]);
                 ended |= v["choices"][0]["finish_reason"].is_string();
             }
             "responses" => {
@@ -279,7 +277,7 @@ fn inspect(body: &[u8], endpoint: &str) -> &'static str {
             continue;
         }
         let content = &message["content"];
-        if chat && has_text(content) {
+        if chat && (has_text(content) || has_text(&message["reasoning_content"])) {
             found = true;
         }
         if let Some(parts) = content.as_array() {

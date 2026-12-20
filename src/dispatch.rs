@@ -67,6 +67,20 @@ impl Dispatch {
     pub(crate) fn active(&self) -> usize {
         self.lock().sites.values().map(|v| v.active as usize).sum()
     }
+    pub(crate) fn observe_probe(&self, upstream_id: i64, reason: &str, elapsed_ms: u64) {
+        if matches!(reason, "ignored" | "client_error" | "cancelled") {
+            return;
+        }
+        let mut state = self.lock();
+        let site = state.sites.entry(upstream_id).or_default();
+        let failure = if reason == "ok" { 0. } else { 1. };
+        site.errors = site.errors * 0.8 + failure * 0.2;
+        site.latency = if site.latency == 0. {
+            elapsed_ms as f64
+        } else {
+            site.latency * 0.8 + elapsed_ms as f64 * 0.2
+        };
+    }
     // Use the same limits as request admission, without consuming a slot.
     pub(crate) fn has_capacity(&self, id: i64, opts: &Options, policy: &Policy, at: i64) -> bool {
         let metrics = self.lock();

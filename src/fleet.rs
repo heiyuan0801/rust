@@ -22,7 +22,7 @@ pub(crate) const UA_CLAUDE: &str = "claude-cli/2.1.76 (external, cli)";
 pub(crate) const UA_DEEPSEEK: &str = "DeepSeek-CLI/1.2.0 OpenAI/Python 1.97.0";
 pub(crate) const UA_HERMES: &str = "Hermes-Agent/0.6.0 (Mac OS 15.4.0; arm64)";
 pub(crate) const UA_BROWSER: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36";
-pub(crate) const DEFAULT_USER_AGENT: &str = UA_CODEX;
+pub(crate) const DEFAULT_USER_AGENT: &str = UA_BROWSER;
 
 /// Pick a realistic mainstream client User-Agent matching the target protocol
 /// and model (Codex, Claude Code, DeepSeek, or Hermes) unless overridden.

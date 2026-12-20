@@ -344,6 +344,7 @@ impl AppState {
         let start = Instant::now();
         let reason = probe::run(&client, base, &key, model, endpoint, opts.probe_stream).await;
         let ms = start.elapsed().as_millis() as u64;
+        self.dispatch.observe_probe(id, reason, ms);
         for (target, lease, key_lease) in checks {
             self.event(
                 &target,

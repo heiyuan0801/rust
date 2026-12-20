@@ -277,6 +277,7 @@ pub(crate) async fn discover(
         _ => http.get(format!("{base}/models")).bearer_auth(key),
     };
     let mut response = request
+        .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
         .timeout(Duration::from_secs(20))
         .send()
         .await
