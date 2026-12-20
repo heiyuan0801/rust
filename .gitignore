@@ -1,0 +1,17 @@
+/target
+/.local
+.env
+.env.*
+!.env.example
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+*.token
+*.log
+*.pid
+*.key
+.DS_Store
+__pycache__/
+node_modules/
+dist/

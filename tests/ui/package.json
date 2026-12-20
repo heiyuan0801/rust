@@ -1,0 +1,11 @@
+{
+  "name": "wangguan-ui-smoke",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "python3 run.py"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}

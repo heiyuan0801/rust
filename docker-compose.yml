@@ -1,0 +1,61 @@
+services:
+  # 默认：SQLite 单容器部署（单端口同时提供 API 与内置 React 管理台）
+  wangguan:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: wangguan-rs:latest
+    restart: unless-stopped
+    ports:
+      - "${WG_BIND_ADDR:-127.0.0.1}:${WG_PORT:-8091}:8091"
+    environment:
+      WG_HOST: "0.0.0.0"
+      WG_PORT: "8091"
+      WG_HOME: "/data"
+    volumes:
+      - wangguan_data:/data
+
+  # 高并发可选：PostgreSQL 部署（docker compose --profile postgres up -d --build）
+  postgres:
+    image: postgres:18-alpine
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: wangguan
+      POSTGRES_USER: wangguan
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-change-me-in-production}"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wangguan -d wangguan"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  wangguan-pg:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CARGO_FEATURES: postgres
+    image: wangguan-rs:postgres
+    profiles: ["postgres"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${WG_BIND_ADDR:-127.0.0.1}:${WG_PG_PORT:-8092}:8091"
+    environment:
+      WG_HOST: "0.0.0.0"
+      WG_PORT: "8091"
+      WG_HOME: "/data"
+      WG_DATABASE_URL: "postgres://wangguan:${POSTGRES_PASSWORD:-change-me-in-production}@postgres:5432/wangguan"
+      WG_PG_SCHEMA: "${WG_PG_SCHEMA:-wangguan}"
+    volumes:
+      - wangguan_pg_data:/data
+
+volumes:
+  wangguan_data:
+  wangguan_pg_data:
+  postgres_data:
