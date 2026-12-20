@@ -78,7 +78,7 @@ async fn detail(
     Ok(Json(model_info(model)))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Decision {
     pub policy: Policy,
     pub multiplier: Option<f64>,

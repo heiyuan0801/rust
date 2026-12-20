@@ -169,7 +169,7 @@ test('buildPatchUpstreamPayload enforces URL-change api_key, omits unchanged api
   assert.equal('models' in urlChangedDiscover.payload, false);
 });
 
-test('group policy defaults, all 7 strategies, omitted-field normalization, bounds validation, and provider-change reserve reset match docs/gateway-v3.md', () => {
+test('group policy defaults, all 9 strategies, omitted-field normalization, bounds validation, and provider-change reserve reset match docs/gateway-v3.md', () => {
   assert.deepEqual(gw.DEFAULT_GROUP_POLICY, {
     strategy: 'priority',
     breaker_enabled: true,
@@ -184,6 +184,11 @@ test('group policy defaults, all 7 strategies, omitted-field normalization, boun
     retry_delay_ms: 0,
     sticky_seconds: 0,
     queue_ms: 0,
+    slow_ttft_ms: 0,
+    min_tps: 0,
+    prompt_cache_sticky: false,
+    max_output_tokens: 0,
+    model_fallbacks: {},
   });
   assert.deepEqual(gw.validateGroupPolicy(gw.DEFAULT_GROUP_POLICY), {});
 
@@ -194,9 +199,14 @@ test('group policy defaults, all 7 strategies, omitted-field normalization, boun
   assert.equal(normalized.probe_all_models, false);
   assert.equal(normalized.sticky_seconds, 0);
   assert.equal(normalized.queue_ms, 0);
+  assert.equal(normalized.slow_ttft_ms, 0);
+  assert.equal(normalized.min_tps, 0);
+  assert.equal(normalized.prompt_cache_sticky, false);
+  assert.equal(normalized.max_output_tokens, 0);
+  assert.deepEqual(normalized.model_fallbacks, {});
 
-  // All 7 strategies valid
-  for (const s of ['priority', 'lowest_cost', 'weighted', 'adaptive', 'stable_first', 'failover', 'inherit']) {
+  // All 9 strategies valid
+  for (const s of ['priority', 'lowest_cost', 'fastest', 'balanced', 'weighted', 'adaptive', 'stable_first', 'failover', 'inherit']) {
     assert.deepEqual(gw.validateGroupPolicy({ ...gw.DEFAULT_GROUP_POLICY, strategy: s }), {});
   }
 
@@ -214,10 +224,26 @@ test('group policy defaults, all 7 strategies, omitted-field normalization, boun
   assert.ok(gw.validateGroupPolicy({ ...gw.DEFAULT_GROUP_POLICY, retry_delay_ms: 5001 }).retry_delay_ms);
   assert.ok(gw.validateGroupPolicy({ ...gw.DEFAULT_GROUP_POLICY, sticky_seconds: 86401 }).sticky_seconds);
   assert.ok(gw.validateGroupPolicy({ ...gw.DEFAULT_GROUP_POLICY, queue_ms: 30001 }).queue_ms);
+  assert.ok(gw.validateGroupPolicy({ ...gw.DEFAULT_GROUP_POLICY, slow_ttft_ms: 60001 }).slow_ttft_ms);
+  assert.ok(gw.validateGroupPolicy({ ...gw.DEFAULT_GROUP_POLICY, min_tps: 1001 }).min_tps);
+  assert.ok(gw.validateGroupPolicy({ ...gw.DEFAULT_GROUP_POLICY, max_output_tokens: 2000001 }).max_output_tokens);
+
+  const parsedFb = gw.parseModelFallbacksText('claude-opus-4-6 = claude-sonnet-4-6, gpt-5.4\n* = gpt-4o-mini');
+  assert.equal(parsedFb.error, undefined);
+  assert.deepEqual(parsedFb.fallbacks, {
+    'claude-opus-4-6': ['claude-sonnet-4-6', 'gpt-5.4'],
+    '*': ['gpt-4o-mini'],
+  });
+  assert.equal(
+    gw.formatModelFallbacksText(parsedFb.fallbacks),
+    'claude-opus-4-6 = claude-sonnet-4-6, gpt-5.4\n* = gpt-4o-mini'
+  );
+  assert.ok(gw.parseModelFallbacksText('gpt-5 = gpt-5').error);
+  assert.ok(gw.parseModelFallbacksText('broken line').error);
 
   assert.deepEqual(
     gw.validateGroupPolicy({
-      strategy: 'lowest_cost',
+      strategy: 'balanced',
       breaker_enabled: true,
       failure_threshold: 50,
       cooldown_seconds: 86400,
@@ -230,6 +256,11 @@ test('group policy defaults, all 7 strategies, omitted-field normalization, boun
       retry_delay_ms: 5000,
       sticky_seconds: 86400,
       queue_ms: 30000,
+      slow_ttft_ms: 5000,
+      min_tps: 20,
+      prompt_cache_sticky: true,
+      max_output_tokens: 8192,
+      model_fallbacks: parsedFb.fallbacks,
     }),
     {}
   );

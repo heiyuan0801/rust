@@ -1,7 +1,12 @@
 //! Buy prices use the upstream's real model name. A downstream alias keeps its
 //! own sale price. All routing estimates and settlement share fixed-point math.
+mod sync;
 use crate::{ApiError, AppState, Policy, Strategy, meter::price::Price, now};
-use axum::{Json, Router, extract::State, routing::get};
+use axum::{
+    Json, Router,
+    extract::State,
+    routing::{get, post},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -10,6 +15,7 @@ type Reply = Result<Json<Value>, ApiError>;
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/procurement", get(list).put(save).delete(remove))
+        .route("/procurement/sync-prices", post(sync::sync_prices))
         .route("/image-policies", get(images).put(save_images))
 }
 #[derive(Clone, Copy, Debug)]
@@ -206,7 +212,17 @@ impl Book {
                 ("site_final", Some(1.0))
             };
             (Some(r.price(est.units)), source, f)
-        } else if let Some(p) = self.catalog.get(model) {
+        } else if let Some(p) = self
+            .catalog
+            .get(actual)
+            .or_else(|| self.catalog.get(model))
+            .or_else(|| {
+                sync::lookup_variants(actual)
+                    .into_iter()
+                    .chain(sync::lookup_variants(model))
+                    .find_map(|k| self.catalog.get(&k))
+            })
+        {
             (Some(p.clone()), "catalog", multiplier)
         } else {
             (

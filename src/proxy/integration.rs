@@ -970,3 +970,6 @@ async fn empty_done_before_output_switches_to_the_next_route() {
 
 #[path = "timing_tests.rs"]
 mod timing_tests;
+
+#[path = "smart_routing_tests.rs"]
+mod smart_routing_tests;

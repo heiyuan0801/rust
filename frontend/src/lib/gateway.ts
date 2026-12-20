@@ -16,6 +16,8 @@ export const GATEWAY_API_BASE = 'http://127.0.0.1:8091/v1';
 export type GroupRoutingStrategy =
   | 'priority'
   | 'lowest_cost'
+  | 'fastest'
+  | 'balanced'
   | 'weighted'
   | 'adaptive'
   | 'stable_first'
@@ -27,6 +29,8 @@ export type GlobalDefaultStrategy = Exclude<GroupRoutingStrategy, 'inherit'>;
 export const ALL_GROUP_STRATEGIES: readonly GroupRoutingStrategy[] = [
   'priority',
   'lowest_cost',
+  'fastest',
+  'balanced',
   'weighted',
   'adaptive',
   'stable_first',
@@ -37,6 +41,8 @@ export const ALL_GROUP_STRATEGIES: readonly GroupRoutingStrategy[] = [
 export const GLOBAL_DEFAULT_STRATEGIES: readonly GlobalDefaultStrategy[] = [
   'priority',
   'lowest_cost',
+  'fastest',
+  'balanced',
   'weighted',
   'adaptive',
   'stable_first',
@@ -89,6 +95,11 @@ export interface GroupPolicy {
   retry_delay_ms: number;
   sticky_seconds: number;
   queue_ms: number;
+  slow_ttft_ms: number;
+  min_tps: number;
+  prompt_cache_sticky: boolean;
+  max_output_tokens: number;
+  model_fallbacks: Record<string, string[]>;
 }
 
 export const DEFAULT_GROUP_POLICY: GroupPolicy = {
@@ -105,6 +116,11 @@ export const DEFAULT_GROUP_POLICY: GroupPolicy = {
   retry_delay_ms: 0,
   sticky_seconds: 0,
   queue_ms: 0,
+  slow_ttft_ms: 0,
+  min_tps: 0,
+  prompt_cache_sticky: false,
+  max_output_tokens: 0,
+  model_fallbacks: {},
 };
 
 export const GROUP_POLICY_BOUNDS = {
@@ -117,6 +133,9 @@ export const GROUP_POLICY_BOUNDS = {
   retry_delay_ms: { min: 0, max: 5000, defaultValue: 0 },
   sticky_seconds: { min: 0, max: 86400, defaultValue: 0 },
   queue_ms: { min: 0, max: 30000, defaultValue: 0 },
+  slow_ttft_ms: { min: 0, max: 60000, defaultValue: 0 },
+  min_tps: { min: 0, max: 1000, defaultValue: 0 },
+  max_output_tokens: { min: 0, max: 2000000, defaultValue: 0 },
 } as const;
 
 export interface UpstreamOptions {
@@ -545,6 +564,8 @@ export const PRICE_SOURCE_LABELS: Record<string, string> = {
 export const STRATEGY_LABELS: Record<string, string> = {
   priority: '优先级轮询',
   lowest_cost: '最低成本优先',
+  fastest: '速度优先（TTFT/TPS）',
+  balanced: '性价比优先（价格+速度）',
   weighted: '加权随机',
   adaptive: '自适应评分',
   stable_first: '稳定优先',
@@ -554,9 +575,11 @@ export const STRATEGY_LABELS: Record<string, string> = {
 
 export const STRATEGY_DESCRIPTIONS: Record<GroupRoutingStrategy, string> = {
   priority: '同优先级内均匀轮询，适合等价多站分摊流量。',
-  lowest_cost: '同优先级内按手工或实时有效倍率升序尝试（含 0×），未知倍率排后。',
+  lowest_cost: '同优先级内按采购单价或有效倍率升序尝试（含 0×），未知价格排后。',
+  fastest: '基于实时首字延迟（TTFT）和输出速度（TPS）优先选择最快上游。',
+  balanced: '综合真实采购成本、首字延迟（TTFT）、输出速度（TPS）和错误率打分。',
   weighted: '按站点权重与下游 Key 指定权重乘积加权随机选路。',
-  adaptive: '综合近期失败、耗时、活动请求量、倍率与权重动态评分。',
+  adaptive: '综合近期失败、首字耗时、活动请求量、倍率与权重动态评分。',
   stable_first: '优先选择低故障、低延迟的稳定上游渠道。',
   failover: '同优先级内权重高者为主，同权重按站点 ID 顺序主备切换。',
   inherit: '跟随网关全局默认选路策略（无法嵌套选择跟随默认）。',
@@ -587,6 +610,11 @@ export const DISPATCH_REASON_LABELS: Record<string, string> = {
   workload_excluded: '分组图片策略已排除',
   image_unsupported: '上游不支持图片接口',
   ...ATTEMPT_REASON_LABELS,
+  fastest: '速度优先',
+  balanced: '性价比优先',
+  slow_demoted: '响应偏慢（已降权）',
+  prompt_cache_affinity: '命中缓存前缀粘性',
+  model_fallback: '模型自动降级',
   recent_failure: '近期曾失败（降权）',
   session_affinity: '命中会话固定',
   credential_cooling: '凭据冷却中',
@@ -660,13 +688,76 @@ const BACKEND_ERROR_MAP = new Map<string, string>([
   ['Internal gateway error', '网关内部错误，请稍后重试。'],
 ]);
 
+export function formatModelFallbacksText(map: Record<string, string[]> | null | undefined): string {
+  if (!map || typeof map !== 'object') return '';
+  return Object.entries(map)
+    .filter(([k, list]) => k.trim() && Array.isArray(list) && list.length > 0)
+    .map(([k, list]) => `${k} = ${list.join(', ')}`)
+    .join('\n');
+}
+
+export function parseModelFallbacksText(raw: string): {
+  fallbacks: Record<string, string[]>;
+  error?: string;
+} {
+  const fallbacks: Record<string, string[]> = {};
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'));
+  if (lines.length > 64) {
+    return { fallbacks, error: '单个分组最多配置 64 条模型降级规则。' };
+  }
+  const validToken = (s: string) => s.length > 0 && s.length <= 512 && !/[\s\u0000-\u001f\u007f]/.test(s);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const eq = line.indexOf('=');
+    const arrow = line.indexOf('->');
+    const sepIndex = eq >= 0 ? eq : arrow;
+    const sepLen = eq >= 0 ? 1 : 2;
+    if (sepIndex <= 0) {
+      return { fallbacks, error: `第 ${i + 1} 行格式应为「源模型 = 备用模型1, 备用模型2」。` };
+    }
+    const source = line.slice(0, sepIndex).trim();
+    const rhs = line.slice(sepIndex + sepLen).trim();
+    if (source !== '*' && !validToken(source)) {
+      return { fallbacks, error: `第 ${i + 1} 行源模型名称无效。` };
+    }
+    const targets = rhs
+      .split(/[,，>]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (targets.length === 0 || targets.length > 8) {
+      return { fallbacks, error: `第 ${i + 1} 行须填写 1–8 个备用模型。` };
+    }
+    const seen = new Set<string>();
+    for (const t of targets) {
+      if (!validToken(t) || t === '*' || t === source || seen.has(t)) {
+        return { fallbacks, error: `第 ${i + 1} 行备用模型「${t}」无效、重复或与源模型相同。` };
+      }
+      seen.add(t);
+    }
+    fallbacks[source] = targets;
+  }
+  return { fallbacks };
+}
+
 export function normalizeGroupPolicy(raw: Partial<GroupPolicy> | null | undefined): GroupPolicy {
-  if (!raw) return { ...DEFAULT_GROUP_POLICY };
+  if (!raw) return { ...DEFAULT_GROUP_POLICY, model_fallbacks: {} };
   const strategy: GroupRoutingStrategy = (ALL_GROUP_STRATEGIES as readonly string[]).includes(String(raw.strategy))
     ? (raw.strategy as GroupRoutingStrategy)
     : DEFAULT_GROUP_POLICY.strategy;
   const pickInt = (val: unknown, fallback: number) =>
     typeof val === 'number' && Number.isInteger(val) ? val : fallback;
+  const model_fallbacks: Record<string, string[]> = {};
+  if (raw.model_fallbacks && typeof raw.model_fallbacks === 'object') {
+    for (const [k, list] of Object.entries(raw.model_fallbacks)) {
+      if (typeof k === 'string' && k.trim() && Array.isArray(list)) {
+        const clean = list.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((x) => x.trim());
+        if (clean.length > 0) model_fallbacks[k.trim()] = clean;
+      }
+    }
+  }
   return {
     strategy,
     breaker_enabled: raw.breaker_enabled ?? DEFAULT_GROUP_POLICY.breaker_enabled,
@@ -681,6 +772,11 @@ export function normalizeGroupPolicy(raw: Partial<GroupPolicy> | null | undefine
     retry_delay_ms: pickInt(raw.retry_delay_ms, DEFAULT_GROUP_POLICY.retry_delay_ms),
     sticky_seconds: pickInt(raw.sticky_seconds, DEFAULT_GROUP_POLICY.sticky_seconds),
     queue_ms: pickInt(raw.queue_ms, DEFAULT_GROUP_POLICY.queue_ms),
+    slow_ttft_ms: pickInt(raw.slow_ttft_ms, DEFAULT_GROUP_POLICY.slow_ttft_ms),
+    min_tps: pickInt(raw.min_tps, DEFAULT_GROUP_POLICY.min_tps),
+    prompt_cache_sticky: raw.prompt_cache_sticky ?? DEFAULT_GROUP_POLICY.prompt_cache_sticky,
+    max_output_tokens: pickInt(raw.max_output_tokens, DEFAULT_GROUP_POLICY.max_output_tokens),
+    model_fallbacks,
   };
 }
 
@@ -709,6 +805,24 @@ export function validateGroupPolicy(policy: GroupPolicy): Record<string, string>
   checkBound('retry_delay_ms', policy.retry_delay_ms, '重试等待延迟', ' 毫秒');
   checkBound('sticky_seconds', policy.sticky_seconds, '会话固定时长', ' 秒');
   checkBound('queue_ms', policy.queue_ms, '并发排队上限', ' 毫秒');
+  checkBound('slow_ttft_ms', policy.slow_ttft_ms ?? 0, '慢站首字阈值', ' 毫秒');
+  checkBound('min_tps', policy.min_tps ?? 0, '慢站最低速度', ' Token/s');
+  checkBound('max_output_tokens', policy.max_output_tokens ?? 0, '单次最大输出上限', ' Token');
+  const fbEntries = Object.entries(policy.model_fallbacks ?? {});
+  if (fbEntries.length > 64) {
+    errors.model_fallbacks = '单个分组最多配置 64 条模型降级规则。';
+  } else {
+    for (const [source, targets] of fbEntries) {
+      if (!source || !Array.isArray(targets) || targets.length === 0 || targets.length > 8) {
+        errors.model_fallbacks = '每条模型降级规则须包含 1–8 个备用模型。';
+        break;
+      }
+      if (targets.some((t) => !t || t === '*' || t === source) || new Set(targets).size !== targets.length) {
+        errors.model_fallbacks = '模型降级目标不可重复、不可为通配符或指向自身。';
+        break;
+      }
+    }
+  }
   return errors;
 }
 

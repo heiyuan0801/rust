@@ -20,6 +20,7 @@ pub(super) struct Input {
     pub method: Method,
     pub path: String,
     pub session: String,
+    pub cache_key: String,
     pub request: Request,
     pub wire: Wire,
     pub body: Bytes,
@@ -38,6 +39,114 @@ pub(super) fn session(headers: &HeaderMap, v: &Value) -> String {
         .filter(|s| s.len() <= 512 && !s.chars().any(char::is_control))
         .unwrap_or_default()
         .to_owned()
+}
+
+fn push_bounded(buf: &mut String, piece: &str) {
+    const LIMIT: usize = 4096;
+    if buf.len() >= LIMIT || piece.is_empty() {
+        return;
+    }
+    let avail = LIMIT - buf.len();
+    if piece.len() <= avail {
+        buf.push_str(piece);
+    } else {
+        let mut end = avail;
+        while end > 0 && !piece.is_char_boundary(end) {
+            end -= 1;
+        }
+        buf.push_str(&piece[..end]);
+    }
+}
+
+fn append_value_snippet(buf: &mut String, v: &Value) {
+    match v {
+        Value::String(s) => push_bounded(buf, s),
+        Value::Array(_) | Value::Object(_) => {
+            if let Ok(s) = serde_json::to_string(v) {
+                push_bounded(buf, &s);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Derive a stable, non-reversible hash from the conversation's immutable prompt
+/// prefix (system prompt, tool names, and initial user turn) so multi-turn chats
+/// keep hitting the same upstream & credential prompt cache without explicit
+/// session headers.
+pub(super) fn prompt_cache_fingerprint(v: &Value) -> String {
+    let mut prefix = String::new();
+    // 1. System / developer instructions
+    if let Some(sys) = v
+        .get("system")
+        .or_else(|| v.get("instructions"))
+        .or_else(|| v.get("systemInstruction"))
+        .or_else(|| v.get("system_instruction"))
+    {
+        push_bounded(&mut prefix, "S:");
+        append_value_snippet(&mut prefix, sys);
+        push_bounded(&mut prefix, "\n");
+    }
+    // 2. Tool declarations (names only to keep fingerprint compact)
+    if let Some(tools) = v.get("tools").and_then(Value::as_array)
+        && !tools.is_empty()
+    {
+        push_bounded(&mut prefix, "T:");
+        for tool in tools.iter().take(64) {
+            if let Some(name) = tool
+                .get("name")
+                .or_else(|| tool.get("function").and_then(|f| f.get("name")))
+                .and_then(Value::as_str)
+            {
+                push_bounded(&mut prefix, name);
+                push_bounded(&mut prefix, ",");
+            }
+        }
+        push_bounded(&mut prefix, "\n");
+    }
+    // 3. Messages / input / Gemini contents leading prefix
+    if let Some(msgs) = v.get("messages").and_then(Value::as_array) {
+        for m in msgs {
+            let role = m.get("role").and_then(Value::as_str).unwrap_or("");
+            if matches!(role, "system" | "developer") {
+                push_bounded(&mut prefix, "M:sys:");
+                append_value_snippet(&mut prefix, &m["content"]);
+                push_bounded(&mut prefix, "\n");
+            }
+        }
+        if let Some(first_user) = msgs
+            .iter()
+            .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        {
+            push_bounded(&mut prefix, "U:");
+            append_value_snippet(&mut prefix, &first_user["content"]);
+        }
+    } else if let Some(input) = v.get("input") {
+        push_bounded(&mut prefix, "I:");
+        match input {
+            Value::Array(arr) => {
+                if let Some(first) = arr.first() {
+                    append_value_snippet(&mut prefix, first);
+                }
+            }
+            other => append_value_snippet(&mut prefix, other),
+        }
+    } else if let Some(contents) = v.get("contents").and_then(Value::as_array)
+        && let Some(first) = contents.first()
+    {
+        push_bounded(&mut prefix, "G:");
+        append_value_snippet(&mut prefix, first);
+    }
+    if prefix.is_empty() {
+        return String::new();
+    }
+    let digest = crate::secrets::hash(&prefix);
+    let mut hex = String::with_capacity(32);
+    for b in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
 }
 
 fn multipart_error() -> ApiError {
@@ -197,11 +306,13 @@ impl Input {
         } else {
             session.to_owned()
         };
+        let cache_key = prompt_cache_fingerprint(&json);
         Ok(Input {
             endpoint: RESPONSES,
             method: Method::POST,
             path: RESPONSES.into(),
             session,
+            cache_key,
             request,
             wire: Wire::Responses,
             body,
@@ -339,6 +450,11 @@ impl Input {
             return Err(ApiError::bad("Expected input images"));
         }
         let session = session(&headers, &v);
+        let cache_key = if wire != Wire::Other {
+            prompt_cache_fingerprint(&v)
+        } else {
+            String::new()
+        };
         let body = serde_json::to_vec(&v)
             .map_err(|_| ApiError::internal())?
             .into();
@@ -353,6 +469,7 @@ impl Input {
             path,
             request,
             session,
+            cache_key,
             wire,
             body,
             json: v,
@@ -447,7 +564,11 @@ impl Input {
         let alias = (c.protocol != "gemini" || self.endpoint == "/interactions")
             && self.request.model != c.model;
         let inject_usage = inject_usage && self.json["stream_options"]["include_usage"] != true;
-        if !alias && !inject_usage {
+        let max_out = (!self.is_image_request() && self.wire != Wire::Other)
+            .then_some(c.decision.policy.max_output_tokens)
+            .filter(|&n| n > 0);
+        let cap_needed = max_out.is_some_and(|cap| needs_output_cap(&self.json, self.wire, cap));
+        if !alias && !inject_usage && !cap_needed {
             return Ok(self.body.clone());
         }
         // Only replace routing fields. In particular, do not deep-clone or
@@ -465,6 +586,16 @@ impl Input {
             include_usage(&mut v)?;
             options = to_raw_value(&v).map_err(|_| ApiError::internal())?;
             fields.insert("stream_options".into(), &options);
+        }
+        let capped_key;
+        let capped_val;
+        if let Some(cap) = max_out
+            && cap_needed
+        {
+            let (k, v) = capped_field(&self.json, self.wire, cap)?;
+            capped_key = k;
+            capped_val = to_raw_value(&v).map_err(|_| ApiError::internal())?;
+            fields.insert(capped_key.into(), &capped_val);
         }
         let mut bytes = Vec::with_capacity(self.body.len() + c.model.len() + 64);
         serde_json::to_writer(&mut bytes, &fields).map_err(|_| ApiError::internal())?;
@@ -587,6 +718,9 @@ impl Input {
                 if inject_usage {
                     include_usage(&mut v["stream_options"])?;
                 }
+                if !self.is_image_request() && c.decision.policy.max_output_tokens > 0 {
+                    apply_max_output_cap(&mut v, wire, c.decision.policy.max_output_tokens);
+                }
                 builder = builder.json(&v);
             }
         }
@@ -603,4 +737,64 @@ fn include_usage(options: &mut Value) -> Result<(), ApiError> {
     }
     options["include_usage"] = json!(true);
     Ok(())
+}
+
+fn needs_output_cap(v: &Value, wire: Wire, cap: u64) -> bool {
+    let current = match wire {
+        Wire::Chat => v
+            .get("max_completion_tokens")
+            .or_else(|| v.get("max_tokens"))
+            .and_then(Value::as_u64),
+        Wire::Responses => v.get("max_output_tokens").and_then(Value::as_u64),
+        Wire::Anthropic => v.get("max_tokens").and_then(Value::as_u64),
+        Wire::Gemini => v
+            .get("generationConfig")
+            .or_else(|| v.get("generation_config"))
+            .and_then(|g| g.get("maxOutputTokens").or_else(|| g.get("max_output_tokens")))
+            .and_then(Value::as_u64),
+        Wire::Other => return false,
+    };
+    current.is_none_or(|n| n > cap)
+}
+
+fn capped_field(v: &Value, wire: Wire, cap: u64) -> Result<(&'static str, Value), ApiError> {
+    match wire {
+        Wire::Chat => {
+            if v.get("max_completion_tokens").is_some() {
+                Ok(("max_completion_tokens", json!(cap)))
+            } else {
+                Ok(("max_tokens", json!(cap)))
+            }
+        }
+        Wire::Responses => Ok(("max_output_tokens", json!(cap))),
+        Wire::Anthropic => Ok(("max_tokens", json!(cap))),
+        Wire::Gemini => {
+            let key = if v.get("generation_config").is_some() && v.get("generationConfig").is_none()
+            {
+                "generation_config"
+            } else {
+                "generationConfig"
+            };
+            let mut obj = v.get(key).cloned().unwrap_or_else(|| json!({}));
+            if !obj.is_object() {
+                return Err(ApiError::bad("Invalid generationConfig"));
+            }
+            if key == "generation_config" {
+                obj["max_output_tokens"] = json!(cap);
+            } else {
+                obj["maxOutputTokens"] = json!(cap);
+            }
+            Ok((key, obj))
+        }
+        Wire::Other => Err(ApiError::internal()),
+    }
+}
+
+fn apply_max_output_cap(v: &mut Value, wire: Wire, cap: u64) {
+    if !needs_output_cap(v, wire, cap) {
+        return;
+    }
+    if let Ok((key, val)) = capped_field(v, wire, cap) {
+        v[key] = val;
+    }
 }

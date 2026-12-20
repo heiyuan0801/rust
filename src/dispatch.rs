@@ -56,6 +56,10 @@ struct Station {
     permits: Arc<tokio::sync::Notify>,
     recent: VecDeque<i64>,
     latency: f64,
+    ttft_ms: f64,
+    output_tps: f64,
+    ttft_samples: u32,
+    tps_samples: u32,
     errors: f64,
     endpoint_failures: HashMap<String, i64>,
 }
@@ -107,6 +111,7 @@ pub(crate) struct Selection {
     attempts: Arc<AtomicUsize>,
     reason: &'static str,
     score: f64,
+    pub(crate) fallback: bool,
 }
 #[derive(Serialize, Debug, sqlx::FromRow)]
 pub(crate) struct Log {
@@ -248,7 +253,7 @@ async fn preview(State(s): State<AppState>, Json(q): Json<Preview>) -> Reply {
         return Err(ApiError::bad("Invalid estimate"));
     }
     let (ordered, skipped) = s
-        .rank(p, &q.model, "", "", access.as_ref(), true, estimate)
+        .rank(p, &q.model, "", "", "", access.as_ref(), true, estimate)
         .await?;
     let attempts = (!ordered.choices.is_empty()).then_some(ordered.policy.max_attempts);
     let plans = ordered
@@ -277,11 +282,14 @@ pub(crate) struct Plan {
 }
 struct Ranked {
     estimated: Option<i64>,
+    fallback_order: usize,
+    alias: String,
     station: usize,
     actual: usize,
     key: usize,
     priority: i64,
     degraded: bool,
+    slow: bool,
     busy: bool,
     sticky: bool,
     rotation: usize,
@@ -317,7 +325,7 @@ impl Plan {
             // materialized candidates need a full price snapshot for settlement.
             purchase: self.group.book.quote(
                 site.id,
-                &self.model,
+                &r.alias,
                 actual,
                 self.estimate,
                 key.billing.multiplier,
@@ -335,7 +343,7 @@ impl Plan {
                 site.opts.mirrors[endpoint - 1].clone()
             },
             decision: Decision {
-                policy: self.policy,
+                policy: self.policy.clone(),
                 multiplier: key.billing.multiplier,
                 price_source: key.billing.price_source,
             },
@@ -356,6 +364,7 @@ impl Plan {
                 attempts: self.attempts.clone(),
                 reason,
                 score: r.score,
+                fallback: r.fallback_order > 0,
             },
         })
     }
@@ -394,20 +403,45 @@ fn score(
     weight: f64,
     error: f64,
     latency: f64,
+    ttft: Option<f64>,
+    tps: Option<f64>,
+    estimated_usd: Option<f64>,
     active: u32,
     sample: f64,
 ) -> f64 {
+    let resp_ms = ttft.unwrap_or_else(|| if latency > 0. { latency } else { 500. });
     match strategy {
         Strategy::Priority | Strategy::Inherit => 0.,
         Strategy::LowestCost => price.unwrap_or(f64::MAX),
         Strategy::Adaptive => {
             (1. + error * 8.)
-                * (1. + latency / 1000.)
+                * (1. + ttft.unwrap_or(latency) / 1000.)
                 * (1. + active as f64)
                 * (1. + price.unwrap_or(1.))
                 / weight
         }
-        Strategy::StableFirst => error * 1000. + latency / 1000. + (1. + active as f64) / weight,
+        Strategy::StableFirst => {
+            error * 1000. + ttft.unwrap_or(latency) / 1000. + (1. + active as f64) / weight
+        }
+        Strategy::Fastest => {
+            let tps_term = tps.map(|v| (1000. / v.max(1.)).min(200.)).unwrap_or(25.);
+            (resp_ms / 1000. + tps_term / 100.)
+                * (1. + error * 6.)
+                * (1. + active as f64 * 0.25)
+                / weight
+        }
+        Strategy::Balanced => {
+            let price_term = estimated_usd
+                .map(|usd| (usd * 100.).min(50.))
+                .or(price)
+                .unwrap_or(1.);
+            let tps_term = tps.map(|v| (500. / v.max(1.)).min(100.)).unwrap_or(12.);
+            (1. + price_term)
+                * (1. + resp_ms / 1500. + tps_term / 100.)
+                * (1. + error * 8.)
+                * (1. + active as f64 * 0.2)
+                / weight
+        }
         Strategy::Weighted => -sample.ln() / weight,
         Strategy::Failover => -weight,
     }
@@ -480,12 +514,25 @@ impl AppState {
         request_id: &str,
         estimate: crate::cost::Estimate,
     ) -> Result<Plan, ApiError> {
+        self.plan_for_request(p, model, session, "", request_id, estimate)
+            .await
+    }
+    pub(crate) async fn plan_for_request(
+        &self,
+        p: Principal,
+        model: &str,
+        session: &str,
+        cache_key: &str,
+        request_id: &str,
+        estimate: crate::cost::Estimate,
+    ) -> Result<Plan, ApiError> {
         let access = meter::access(self, p).await?;
         let (ordered, skips) = self
             .rank(
                 p,
                 model,
                 session,
+                cache_key,
                 request_id,
                 Some(&access),
                 false,
@@ -507,11 +554,13 @@ impl AppState {
         }
         Ok(ordered)
     }
+    #[allow(clippy::too_many_arguments)]
     async fn rank(
         &self,
         p: Principal,
         model: &str,
         session: &str,
+        cache_key: &str,
         request_id: &str,
         access: Option<&meter::Access>,
         preview: bool,
@@ -525,206 +574,292 @@ impl AppState {
             ));
         }
         let group = self.dispatch.cache.read(self, p.group_id).await?;
-        let policy = group.book.image.policy(estimate.image, group.policy);
+        let policy = group.book.image.policy(estimate.image, group.policy.clone());
         let lane = if estimate.image {
             format!("\0image:{model}")
         } else {
             model.to_owned()
         };
         let at = now();
-        let session_key = (policy.sticky_seconds > 0
-            && !session.is_empty()
-            && session.len() <= 1024)
-            .then(|| {
+        let sticky_ttl = policy.effective_sticky_seconds();
+        let (affinity_raw, prompt_cache_affinity) = if !session.is_empty() && session.len() <= 1024
+        {
+            (Some(session), false)
+        } else if policy.prompt_cache_sticky && !cache_key.is_empty() && cache_key.len() <= 128 {
+            (Some(cache_key), true)
+        } else {
+            (None, false)
+        };
+        let session_key = (sticky_ttl > 0)
+            .then_some(affinity_raw)
+            .flatten()
+            .map(|token| {
+                let kind = if prompt_cache_affinity { "pc" } else { "sid" };
                 secrets::hash(&format!(
-                    "{}:{}:{}:{session}",
+                    "{kind}:{}:{}:{}:{token}",
                     p.id,
                     p.group_id,
                     lane.len().to_string() + ":" + &lane
                 ))
             });
+        let mut model_chain: Vec<(usize, String)> = vec![(0, model.to_owned())];
+        if !estimate.image {
+            for (idx, fb) in policy.fallback_models(model).into_iter().enumerate() {
+                if access.is_none_or(|a| a.allows_model(fb)) {
+                    model_chain.push((idx + 1, fb.to_owned()));
+                }
+            }
+        }
         let mut ranks = Vec::new();
         let mut skipped = Vec::new();
         let sample_id = if preview { "preview" } else { request_id };
-        for &(station_index, actual_index) in group.index.get(model).into_iter().flatten() {
-            let row = &group.stations[station_index];
-            let id = row.id;
-            let opts = &row.opts;
-            let actual = row.models[actual_index].as_str();
-            let mut target = Target {
-                group_id: p.group_id,
-                upstream_id: id,
-                model: actual.into(),
-            };
-            let priority = row.priority;
-            let weight = access.map_or(Some(1.), |a| a.weight(id));
-            let site = self.runtime.breakers.routing_health(&target, &policy, at);
-            let enabled = row.enabled;
-            let (active, error, latency, throttled, rotation, affinity, shift, endpoints) = {
-                let mut metrics = self.dispatch.lock();
-                if metrics.cursors.len() >= 8192 {
-                    metrics.cursors.clear()
-                }
-                let rotation = metrics
-                    .cursors
-                    .get(&(p.group_id, lane.clone(), priority))
-                    .copied()
-                    .unwrap_or(0);
-                let shift = if row.multi {
-                    metrics
-                        .cursors
-                        .get(&(p.group_id, lane.clone(), -id))
-                        .copied()
-                        .unwrap_or(0)
-                } else {
-                    0
+        for (fallback_order, alias) in &model_chain {
+            let fallback_order = *fallback_order;
+            for &(station_index, actual_index) in group.index.get(alias).into_iter().flatten() {
+                let row = &group.stations[station_index];
+                let id = row.id;
+                let opts = &row.opts;
+                let actual = row.models[actual_index].as_str();
+                let mut target = Target {
+                    group_id: p.group_id,
+                    upstream_id: id,
+                    model: actual.into(),
                 };
-                let affinity = session_key
-                    .and_then(|k| metrics.bindings.get(&k).copied())
-                    .filter(|v| v.2 > at);
-                let st = metrics.sites.entry(id).or_default();
-                while st.recent.front().is_some_and(|v| *v <= at - 60) {
-                    st.recent.pop_front();
-                }
-                (
-                    st.active,
-                    st.errors,
-                    st.latency,
-                    opts.rpm > 0 && st.recent.len() >= opts.rpm as usize,
+                let priority = row.priority;
+                let weight = access.map_or(Some(1.), |a| a.weight(id));
+                let site = self.runtime.breakers.routing_health(&target, &policy, at);
+                let enabled = row.enabled;
+                let (
+                    active,
+                    error,
+                    latency,
+                    ttft_ms,
+                    output_tps,
+                    ttft_samples,
+                    tps_samples,
+                    throttled,
                     rotation,
                     affinity,
                     shift,
-                    {
-                        let mut index: Vec<usize> = (0..=opts.mirrors.len()).collect();
-                        if !st.endpoint_failures.is_empty() {
-                            index.sort_by_key(|&i| {
-                                let url = if i == 0 {
-                                    &row.base
-                                } else {
-                                    &opts.mirrors[i - 1]
-                                };
-                                st.endpoint_failures.get(url).is_some_and(|&v| v > at)
-                            });
-                        }
-                        Arc::<[usize]>::from(index)
-                    },
-                )
-            };
-            let busy = opts.concurrency > 0 && active >= opts.concurrency;
-            let mut station = Vec::with_capacity(row.keys.len());
-            let sample = if policy.strategy == Strategy::Weighted {
-                lottery(sample_id, id)
-            } else {
-                1.0
-            };
-            let permitted = group.book.image.permits(id, estimate.image);
-            let quote = (policy.strategy == Strategy::LowestCost)
-                .then(|| group.book.quote(id, model, actual, estimate, None));
-            for (key_index, key) in row.keys.iter().enumerate() {
-                target.upstream_id = credential_target_id(id, key.id);
-                let kh = self.dispatch.keys.routing_health(&target, &policy, at);
-                let reason = if !enabled {
-                    Some("disabled")
-                } else if weight.is_none() {
-                    Some("key_denied")
-                } else if !permitted {
-                    Some("workload_excluded")
-                } else if estimate.image && opts.protocol == "anthropic" {
-                    Some("image_unsupported")
-                } else if !key.enabled {
-                    Some("credential_disabled")
-                } else if key.billing.blocked_reason.is_some() {
-                    key.billing.blocked_reason
-                } else if site.blocked() {
-                    Some("circuit_open")
-                } else if kh.blocked() {
-                    Some("credential_cooling")
-                } else if throttled {
-                    Some("rate_limited")
-                } else if busy && policy.queue_ms == 0 {
-                    Some("concurrency_limit")
-                } else {
-                    None
-                };
-                if let Some(reason) = reason {
-                    skipped.push(Log {
-                        request_id: request_id.into(),
-                        group_id: p.group_id,
-                        upstream_id: id,
-                        credential_id: key.id,
-                        model: model.into(),
-                        actual_model: actual.into(),
-                        strategy: policy.strategy.name().into(),
-                        kind: "skipped".into(),
-                        reason: reason.into(),
-                        multiplier: key.billing.multiplier,
-                        price_source: key.billing.price_source.into(),
-                        score: None,
-                        estimated_cost_nanos: None,
-                        workload: estimate.kind().into(),
-                        cost_source: None,
-                        created_at: at,
-                    });
-                    continue;
-                }
-                let degraded = site.degraded || kh.degraded;
-                let sticky = affinity.is_some_and(|binding| binding.0 == id && binding.1 == key.id);
-                let estimated = quote
-                    .as_ref()
-                    .and_then(|q| q.estimate_for_key(estimate, key.billing.multiplier));
-                let score = if let Some(nanos) = estimated {
-                    nanos as f64 / 1e9
-                } else {
-                    score(
-                        policy.strategy,
-                        key.billing.multiplier,
-                        opts.weight as f64 * weight.unwrap_or(1.0),
-                        error,
-                        latency,
-                        active,
-                        sample,
+                    endpoints,
+                ) = {
+                    let mut metrics = self.dispatch.lock();
+                    if metrics.cursors.len() >= 8192 {
+                        metrics.cursors.clear()
+                    }
+                    let rotation = metrics
+                        .cursors
+                        .get(&(p.group_id, lane.clone(), priority))
+                        .copied()
+                        .unwrap_or(0);
+                    let shift = if row.multi {
+                        metrics
+                            .cursors
+                            .get(&(p.group_id, lane.clone(), -id))
+                            .copied()
+                            .unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let affinity = (fallback_order == 0)
+                        .then_some(session_key)
+                        .flatten()
+                        .and_then(|k| metrics.bindings.get(&k).copied())
+                        .filter(|v| v.2 > at);
+                    let st = metrics.sites.entry(id).or_default();
+                    while st.recent.front().is_some_and(|v| *v <= at - 60) {
+                        st.recent.pop_front();
+                    }
+                    (
+                        st.active,
+                        st.errors,
+                        st.latency,
+                        st.ttft_ms,
+                        st.output_tps,
+                        st.ttft_samples,
+                        st.tps_samples,
+                        opts.rpm > 0 && st.recent.len() >= opts.rpm as usize,
+                        rotation,
+                        affinity,
+                        shift,
+                        {
+                            let mut index: Vec<usize> = (0..=opts.mirrors.len()).collect();
+                            if !st.endpoint_failures.is_empty() {
+                                index.sort_by_key(|&i| {
+                                    let url = if i == 0 {
+                                        &row.base
+                                    } else {
+                                        &opts.mirrors[i - 1]
+                                    };
+                                    st.endpoint_failures.get(url).is_some_and(|&v| v > at)
+                                });
+                            }
+                            Arc::<[usize]>::from(index)
+                        },
                     )
                 };
-                let reason = if degraded {
-                    "recent_failure"
-                } else if busy {
-                    "queued"
-                } else if sticky {
-                    "session_affinity"
-                } else if site.state == "half_open" || kh.state == "half_open" {
-                    "half_open"
+                let busy = opts.concurrency > 0 && active >= opts.concurrency;
+                let slow = (policy.slow_ttft_ms > 0
+                    && ttft_samples > 0
+                    && ttft_ms > policy.slow_ttft_ms as f64)
+                    || (policy.min_tps > 0
+                        && tps_samples > 0
+                        && output_tps < policy.min_tps as f64);
+                let mut station = Vec::with_capacity(row.keys.len());
+                let sample = if policy.strategy == Strategy::Weighted {
+                    lottery(sample_id, id)
                 } else {
-                    policy.strategy.name()
+                    1.0
                 };
-                station.push(Ranked {
-                    estimated,
-                    station: station_index,
-                    actual: actual_index,
-                    key: key_index,
-                    score,
-                    reason,
-                    priority,
-                    degraded,
-                    busy,
-                    sticky,
-                    rotation,
-                    endpoints: endpoints.clone(),
-                });
-            }
-            if !station.is_empty() {
-                let n = station.len();
-                station.rotate_left(shift % n);
-                ranks.push(station);
+                let permitted = group.book.image.permits(id, estimate.image);
+                let quote = matches!(policy.strategy, Strategy::LowestCost | Strategy::Balanced)
+                    .then(|| group.book.quote(id, alias, actual, estimate, None));
+                let live_ttft = (ttft_samples > 0).then_some(ttft_ms);
+                let live_tps = (tps_samples > 0 && output_tps > 0.0).then_some(output_tps);
+                for (key_index, key) in row.keys.iter().enumerate() {
+                    target.upstream_id = credential_target_id(id, key.id);
+                    let kh = self.dispatch.keys.routing_health(&target, &policy, at);
+                    let reason = if !enabled {
+                        Some("disabled")
+                    } else if weight.is_none() {
+                        Some("key_denied")
+                    } else if !permitted {
+                        Some("workload_excluded")
+                    } else if estimate.image && opts.protocol == "anthropic" {
+                        Some("image_unsupported")
+                    } else if !key.enabled {
+                        Some("credential_disabled")
+                    } else if key.billing.blocked_reason.is_some() {
+                        key.billing.blocked_reason
+                    } else if site.blocked() {
+                        Some("circuit_open")
+                    } else if kh.blocked() {
+                        Some("credential_cooling")
+                    } else if throttled {
+                        Some("rate_limited")
+                    } else if busy && policy.queue_ms == 0 {
+                        Some("concurrency_limit")
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = reason {
+                        skipped.push(Log {
+                            request_id: request_id.into(),
+                            group_id: p.group_id,
+                            upstream_id: id,
+                            credential_id: key.id,
+                            model: model.into(),
+                            actual_model: actual.into(),
+                            strategy: policy.strategy.name().into(),
+                            kind: "skipped".into(),
+                            reason: reason.into(),
+                            multiplier: key.billing.multiplier,
+                            price_source: key.billing.price_source.into(),
+                            score: None,
+                            estimated_cost_nanos: None,
+                            workload: estimate.kind().into(),
+                            cost_source: None,
+                            created_at: at,
+                        });
+                        continue;
+                    }
+                    let degraded = site.degraded || kh.degraded;
+                    let sticky =
+                        affinity.is_some_and(|binding| binding.0 == id && binding.1 == key.id);
+                    let estimated = quote
+                        .as_ref()
+                        .and_then(|q| q.estimate_for_key(estimate, key.billing.multiplier));
+                    let estimated_usd = estimated.map(|n| n as f64 / 1e9);
+                    let score = if policy.strategy == Strategy::LowestCost
+                        && let Some(usd) = estimated_usd
+                    {
+                        usd
+                    } else {
+                        score(
+                            policy.strategy,
+                            key.billing.multiplier,
+                            opts.weight as f64 * weight.unwrap_or(1.0),
+                            error,
+                            latency,
+                            live_ttft,
+                            live_tps,
+                            estimated_usd,
+                            active,
+                            sample,
+                        )
+                    };
+                    let reason = if fallback_order > 0 {
+                        "model_fallback"
+                    } else if degraded {
+                        "recent_failure"
+                    } else if busy {
+                        "queued"
+                    } else if slow {
+                        "slow_demoted"
+                    } else if sticky {
+                        if prompt_cache_affinity {
+                            "prompt_cache_affinity"
+                        } else {
+                            "session_affinity"
+                        }
+                    } else if site.state == "half_open" || kh.state == "half_open" {
+                        "half_open"
+                    } else {
+                        policy.strategy.name()
+                    };
+                    station.push(Ranked {
+                        estimated,
+                        fallback_order,
+                        alias: alias.clone(),
+                        station: station_index,
+                        actual: actual_index,
+                        key: key_index,
+                        score,
+                        reason,
+                        priority,
+                        degraded,
+                        slow,
+                        busy,
+                        sticky,
+                        rotation,
+                        endpoints: endpoints.clone(),
+                    });
+                }
+                if !station.is_empty() {
+                    let n = station.len();
+                    station.rotate_left(shift % n);
+                    ranks.push(station);
+                }
             }
         }
         let compare = |a: &Ranked, b: &Ranked| {
-            (a.priority, a.busy, a.degraded, !a.sticky)
-                .cmp(&(b.priority, b.busy, b.degraded, !b.sticky))
-                .then_with(|| match (a.estimated, b.estimated) {
-                    (Some(x), Some(y)) => x.cmp(&y),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => a.score.total_cmp(&b.score),
+            (
+                a.fallback_order,
+                a.priority,
+                a.busy,
+                a.degraded,
+                a.slow,
+                !a.sticky,
+            )
+                .cmp(&(
+                    b.fallback_order,
+                    b.priority,
+                    b.busy,
+                    b.degraded,
+                    b.slow,
+                    !b.sticky,
+                ))
+                .then_with(|| {
+                    if policy.strategy == Strategy::LowestCost {
+                        match (a.estimated, b.estimated) {
+                            (Some(x), Some(y)) => x.cmp(&y),
+                            (Some(_), None) => std::cmp::Ordering::Less,
+                            (None, Some(_)) => std::cmp::Ordering::Greater,
+                            (None, None) => a.score.total_cmp(&b.score),
+                        }
+                    } else {
+                        a.score.total_cmp(&b.score)
+                    }
                 })
         };
         for site in &mut ranks {
@@ -854,7 +989,13 @@ pub(crate) struct Permit {
     ttl: u64,
 }
 impl Permit {
-    pub(crate) fn finish(self, reason: &str, elapsed_ms: u64) {
+    pub(crate) fn finish_with_timing(
+        self,
+        reason: &str,
+        elapsed_ms: u64,
+        ttft_ms: Option<i64>,
+        output_tps: Option<f64>,
+    ) {
         let t = &self.selection.target;
         let now = now();
         let key_result = self
@@ -895,6 +1036,25 @@ impl Permit {
         } else {
             site.latency * 0.8 + elapsed_ms as f64 * 0.2
         };
+        if reason == "ok" {
+            if let Some(ms) = ttft_ms {
+                let v = ms.max(0) as f64;
+                site.ttft_ms = if site.ttft_samples == 0 {
+                    v
+                } else {
+                    site.ttft_ms * 0.75 + v * 0.25
+                };
+                site.ttft_samples = site.ttft_samples.saturating_add(1);
+            }
+            if let Some(tps) = output_tps.filter(|v| v.is_finite() && *v > 0.0) {
+                site.output_tps = if site.tps_samples == 0 {
+                    tps
+                } else {
+                    site.output_tps * 0.75 + tps * 0.25
+                };
+                site.tps_samples = site.tps_samples.saturating_add(1);
+            }
+        }
         if matches!(
             reason,
             "transport_error" | "upstream_error" | "first_byte_timeout" | "upstream_timeout"
@@ -902,7 +1062,9 @@ impl Permit {
             site.endpoint_failures.retain(|_, v| *v > now);
             site.endpoint_failures.insert(self.endpoint, now + 30);
         }
-        if let Some(hash) = self.selection.sticky {
+        if let Some(hash) = self.selection.sticky
+            && !self.selection.fallback
+        {
             if state.bindings.len() >= 8192 {
                 state.bindings.retain(|_, v| v.2 > now);
             }
@@ -1014,7 +1176,7 @@ impl AppState {
             selection: sel.clone(),
             cid: c.credential_id,
             endpoint: c.base_url.clone(),
-            ttl: policy.sticky_seconds,
+            ttl: policy.effective_sticky_seconds(),
         })
     }
     pub(crate) fn reset_keys(&self, t: &Target, ids: &[i64]) {
@@ -1033,7 +1195,9 @@ mod tests {
     #[test]
     fn price_and_weights_are_not_conflated() {
         let rank = |strategy, price, weight, failure| {
-            score(strategy, price, weight, failure, 100., 0, 0.5)
+            score(
+                strategy, price, weight, failure, 100., None, None, None, 0, 0.5,
+            )
         };
         assert!(
             rank(Strategy::LowestCost, Some(0.), 1., 0.)
@@ -1054,6 +1218,58 @@ mod tests {
             rank(Strategy::Adaptive, Some(0.1), 1., 1.)
                 > rank(Strategy::Adaptive, Some(1.), 1., 0.)
         );
+        // Fastest prefers lower TTFT and higher TPS.
+        let fast = score(
+            Strategy::Fastest,
+            None,
+            1.,
+            0.,
+            500.,
+            Some(120.),
+            Some(80.),
+            None,
+            0,
+            0.5,
+        );
+        let slow = score(
+            Strategy::Fastest,
+            None,
+            1.,
+            0.,
+            500.,
+            Some(1800.),
+            Some(15.),
+            None,
+            0,
+            0.5,
+        );
+        assert!(fast < slow);
+        // Balanced trades off cost and latency/speed.
+        let cheap_fast = score(
+            Strategy::Balanced,
+            Some(0.2),
+            1.,
+            0.,
+            300.,
+            Some(250.),
+            Some(60.),
+            Some(0.002),
+            0,
+            0.5,
+        );
+        let pricey_slow = score(
+            Strategy::Balanced,
+            Some(2.0),
+            1.,
+            0.,
+            3000.,
+            Some(2500.),
+            Some(10.),
+            Some(0.02),
+            0,
+            0.5,
+        );
+        assert!(cheap_fast < pricey_slow);
     }
 }
 

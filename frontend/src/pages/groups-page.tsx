@@ -99,6 +99,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Textarea } from '@/components/ui/textarea';
 import { useIsMobile } from '@/hooks/use-mobile';
 import {
   ALL_GROUP_STRATEGIES,
@@ -108,6 +109,7 @@ import {
   DEFAULT_GROUP_POLICY,
   formatAttemptReason,
   formatDurationSeconds,
+  formatModelFallbacksText,
   formatUnixTime,
   getCooldownRemainingSeconds,
   GLOBAL_DEFAULT_STRATEGIES,
@@ -115,6 +117,7 @@ import {
   HEALTH_STATE_LABELS,
   isAdminRole,
   normalizeGroupPolicy,
+  parseModelFallbacksText,
   PROBE_EXECUTION_LIMITS,
   ROUTING_EVENT_KIND_LABELS,
   STRATEGY_DESCRIPTIONS,
@@ -154,6 +157,11 @@ interface PolicyDraftInputs {
   retry_delay_ms: string;
   sticky_seconds: string;
   queue_ms: string;
+  slow_ttft_ms: string;
+  min_tps: string;
+  prompt_cache_sticky: boolean;
+  max_output_tokens: string;
+  model_fallbacks_text: string;
 }
 
 function policyToInputs(policy: GroupPolicy): PolicyDraftInputs {
@@ -171,25 +179,39 @@ function policyToInputs(policy: GroupPolicy): PolicyDraftInputs {
     retry_delay_ms: String(policy.retry_delay_ms),
     sticky_seconds: String(policy.sticky_seconds),
     queue_ms: String(policy.queue_ms),
+    slow_ttft_ms: String(policy.slow_ttft_ms ?? 0),
+    min_tps: String(policy.min_tps ?? 0),
+    prompt_cache_sticky: Boolean(policy.prompt_cache_sticky),
+    max_output_tokens: String(policy.max_output_tokens ?? 0),
+    model_fallbacks_text: formatModelFallbacksText(policy.model_fallbacks),
   };
 }
 
-function parsePolicyInputs(inputs: PolicyDraftInputs): GroupPolicy {
+function parsePolicyInputs(inputs: PolicyDraftInputs): { policy: GroupPolicy; fallbackError?: string } {
   const toInt = (raw: string) => (/^\d+$/.test(raw.trim()) ? Number(raw.trim()) : -1);
+  const parsedFallbacks = parseModelFallbacksText(inputs.model_fallbacks_text);
   return {
-    strategy: inputs.strategy,
-    breaker_enabled: inputs.breaker_enabled,
-    failure_threshold: toInt(inputs.failure_threshold),
-    cooldown_seconds: toInt(inputs.cooldown_seconds),
-    recovery_threshold: toInt(inputs.recovery_threshold),
-    probe_enabled: inputs.probe_enabled,
-    probe_interval_minutes: toInt(inputs.probe_interval_minutes),
-    probe_all_models: inputs.probe_all_models,
-    max_attempts: toInt(inputs.max_attempts),
-    same_site_retries: toInt(inputs.same_site_retries),
-    retry_delay_ms: toInt(inputs.retry_delay_ms),
-    sticky_seconds: toInt(inputs.sticky_seconds),
-    queue_ms: toInt(inputs.queue_ms),
+    policy: {
+      strategy: inputs.strategy,
+      breaker_enabled: inputs.breaker_enabled,
+      failure_threshold: toInt(inputs.failure_threshold),
+      cooldown_seconds: toInt(inputs.cooldown_seconds),
+      recovery_threshold: toInt(inputs.recovery_threshold),
+      probe_enabled: inputs.probe_enabled,
+      probe_interval_minutes: toInt(inputs.probe_interval_minutes),
+      probe_all_models: inputs.probe_all_models,
+      max_attempts: toInt(inputs.max_attempts),
+      same_site_retries: toInt(inputs.same_site_retries),
+      retry_delay_ms: toInt(inputs.retry_delay_ms),
+      sticky_seconds: toInt(inputs.sticky_seconds),
+      queue_ms: toInt(inputs.queue_ms),
+      slow_ttft_ms: toInt(inputs.slow_ttft_ms),
+      min_tps: toInt(inputs.min_tps),
+      prompt_cache_sticky: inputs.prompt_cache_sticky,
+      max_output_tokens: toInt(inputs.max_output_tokens),
+      model_fallbacks: parsedFallbacks.fallbacks,
+    },
+    fallbackError: parsedFallbacks.error,
   };
 }
 
@@ -391,8 +413,15 @@ export function GroupsPage() {
     [selectedGroup, keys]
   );
 
-  const parsedPolicy = useMemo(() => parsePolicyInputs(policyDraft.inputs), [policyDraft.inputs]);
-  const policyErrors = useMemo(() => validateGroupPolicy(parsedPolicy), [parsedPolicy]);
+  const parsedPolicyResult = useMemo(() => parsePolicyInputs(policyDraft.inputs), [policyDraft.inputs]);
+  const parsedPolicy = parsedPolicyResult.policy;
+  const policyErrors = useMemo(() => {
+    const errs = validateGroupPolicy(parsedPolicy);
+    if (parsedPolicyResult.fallbackError) {
+      errs.model_fallbacks = parsedPolicyResult.fallbackError;
+    }
+    return errs;
+  }, [parsedPolicy, parsedPolicyResult.fallbackError]);
   const hasPolicyErrors = Object.keys(policyErrors).length > 0;
 
   const {
@@ -920,6 +949,92 @@ export function GroupsPage() {
                               {policyErrors.queue_ms && <FieldError>{policyErrors.queue_ms}</FieldError>}
                             </Field>
                           </div>
+                        </FieldSet>
+
+                        <FieldSeparator />
+
+                        <FieldSet>
+                          <FieldLegend variant="label">提速降权、缓存粘性与输出保护</FieldLegend>
+                          <Field orientation="horizontal" className="justify-between">
+                            <FieldContent>
+                              <FieldLabel htmlFor="pol-prompt-cache-sticky">Prompt Cache 前缀粘性</FieldLabel>
+                              <FieldDescription className="text-xs">
+                                自动按系统提示词与首轮对话哈希固定到同一上游和同一把 Key，提升 Claude/OpenAI/Gemini 缓存命中率（未设固定时长时默认 300 秒）。
+                              </FieldDescription>
+                            </FieldContent>
+                            <Switch
+                              id="pol-prompt-cache-sticky"
+                              disabled={!isAdmin}
+                              checked={policyDraft.inputs.prompt_cache_sticky}
+                              onCheckedChange={(v) => updatePolicyField('prompt_cache_sticky', v)}
+                              aria-label="开启 Prompt Cache 前缀粘性"
+                              data-testid="group-policy-prompt-cache-sticky"
+                            />
+                          </Field>
+
+                          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                            <Field data-invalid={Boolean(policyErrors.slow_ttft_ms)}>
+                              <FieldLabel htmlFor="pol-slow-ttft">慢站首字降权 (0–60000ms)</FieldLabel>
+                              <Input
+                                id="pol-slow-ttft"
+                                disabled={!isAdmin}
+                                inputMode="numeric"
+                                value={policyDraft.inputs.slow_ttft_ms}
+                                onChange={(e) => updatePolicyField('slow_ttft_ms', e.target.value)}
+                                className="font-mono"
+                                data-testid="group-policy-slow-ttft-ms"
+                              />
+                              {policyErrors.slow_ttft_ms && <FieldError>{policyErrors.slow_ttft_ms}</FieldError>}
+                            </Field>
+
+                            <Field data-invalid={Boolean(policyErrors.min_tps)}>
+                              <FieldLabel htmlFor="pol-min-tps">最低输出速度 (0–1000 tok/s)</FieldLabel>
+                              <Input
+                                id="pol-min-tps"
+                                disabled={!isAdmin}
+                                inputMode="numeric"
+                                value={policyDraft.inputs.min_tps}
+                                onChange={(e) => updatePolicyField('min_tps', e.target.value)}
+                                className="font-mono"
+                                data-testid="group-policy-min-tps"
+                              />
+                              {policyErrors.min_tps && <FieldError>{policyErrors.min_tps}</FieldError>}
+                            </Field>
+
+                            <Field data-invalid={Boolean(policyErrors.max_output_tokens)}>
+                              <FieldLabel htmlFor="pol-max-output">单次输出上限 (0=不限)</FieldLabel>
+                              <Input
+                                id="pol-max-output"
+                                disabled={!isAdmin}
+                                inputMode="numeric"
+                                value={policyDraft.inputs.max_output_tokens}
+                                onChange={(e) => updatePolicyField('max_output_tokens', e.target.value)}
+                                className="font-mono"
+                                data-testid="group-policy-max-output-tokens"
+                              />
+                              {policyErrors.max_output_tokens && (
+                                <FieldError>{policyErrors.max_output_tokens}</FieldError>
+                              )}
+                            </Field>
+                          </div>
+
+                          <Field data-invalid={Boolean(policyErrors.model_fallbacks)}>
+                            <FieldLabel htmlFor="pol-fallbacks">模型自动降级链（可选）</FieldLabel>
+                            <Textarea
+                              id="pol-fallbacks"
+                              disabled={!isAdmin}
+                              rows={3}
+                              value={policyDraft.inputs.model_fallbacks_text}
+                              onChange={(e) => updatePolicyField('model_fallbacks_text', e.target.value)}
+                              placeholder={'claude-opus-4-6 = claude-sonnet-4-6, gpt-5.4\n* = gpt-4o-mini'}
+                              className="font-mono text-xs"
+                              data-testid="group-policy-model-fallbacks"
+                            />
+                            <FieldDescription className="text-xs">
+                              每行一条规则（源模型 = 备用模型1, 备用模型2，支持 * 通配）。主模型全部上游不可用或失败时按顺序降级，响应头会附带 x-wangguan-fallback-model。
+                            </FieldDescription>
+                            {policyErrors.model_fallbacks && <FieldError>{policyErrors.model_fallbacks}</FieldError>}
+                          </Field>
                         </FieldSet>
 
                         <FieldSeparator />

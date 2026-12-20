@@ -11,7 +11,7 @@
 //   采购单价按站点实际模型保存。试算使用客户端模型别名。成交价不得再乘采购倍率。
 import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Calculator, Check, Image, Plus, Trash2, Pencil } from 'lucide-react';
+import { Calculator, Check, Image, Plus, RefreshCw, Trash2, Pencil } from 'lucide-react';
 import { toast } from 'sonner';
 import { adminFetch } from '@/api/client';
 import { useGroupsQuery, useUpstreamsQuery } from '@/api/hooks';
@@ -37,6 +37,196 @@ import { Switch } from '@/components/ui/switch';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetHeader } from '@/components/ui/sheet';
+
+type SyncPriceItem = {
+  model: string;
+  matched_from: string;
+  action: 'inserted' | 'updated' | 'skipped';
+  input: number | null;
+  output: number | null;
+  cache_read: number | null;
+  cache_write: number | null;
+};
+type SyncPriceResponse = {
+  source: string;
+  scope: string;
+  dry_run: boolean;
+  active_models: number;
+  matched: number;
+  inserted: number;
+  updated: number;
+  skipped: number;
+  items: SyncPriceItem[];
+};
+const syncSources: [string, string][] = [
+  ['builtin', '内置主流模型官价表（离线秒同步）'],
+  ['openrouter', 'OpenRouter 实时官方价目表'],
+  ['litellm', 'LiteLLM 社区价目表'],
+  ['url', '自定义 HTTPS JSON 地址'],
+];
+const syncScopes: [string, string][] = [
+  ['active', '仅同步当前已接入的模型（推荐）'],
+  ['all', '导入价目表全量模型'],
+];
+
+function PriceSyncSheet({ close }: { close: () => void }) {
+  const qc = useQueryClient();
+  const [source, setSource] = useState('builtin');
+  const [url, setUrl] = useState('');
+  const [scope, setScope] = useState('active');
+  const [overwrite, setOverwrite] = useState(false);
+  const [result, setResult] = useState<SyncPriceResponse | null>(null);
+
+  const runSync = useMutation({
+    mutationFn: (dryRun: boolean) =>
+      adminFetch<SyncPriceResponse>('/admin/procurement/sync-prices', {
+        method: 'POST',
+        body: {
+          source,
+          ...(source === 'url' ? { url: url.trim() } : {}),
+          scope,
+          overwrite,
+          dry_run: dryRun,
+        },
+      }),
+    onSuccess: (res) => {
+      setResult(res);
+      if (!res.dry_run) {
+        qc.invalidateQueries({ queryKey: ['meter-prices'] });
+        qc.invalidateQueries({ queryKey: ['procurement'] });
+        qc.invalidateQueries({ queryKey: ['market'] });
+        toast.success(`同步完成：新增 ${res.inserted} 个、更新 ${res.updated} 个、跳过 ${res.skipped} 个`);
+      }
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : '同步官方价目表失败'),
+  });
+
+  const fmtUsd = (v: number | null) =>
+    v == null ? '—' : '$' + v.toLocaleString('en-US', { maximumFractionDigits: 4 });
+
+  return (
+    <Sheet
+      open
+      onOpenChange={(v) => {
+        if (!v && !runSync.isPending) close();
+      }}
+    >
+      <SheetContent data-testid="sync-prices-sheet" className="overflow-y-auto data-[side=right]:w-full sm:max-w-lg">
+        <SheetHeader className="border-b pr-12">
+          <SheetTitle>一键同步模型官方价目表</SheetTitle>
+          <SheetDescription>
+            写入全局模型基价（美元 / 百万 Token）。网关调度与结算时会自动乘以各上游的实时有效倍率，得出每个站的真实采购价。
+          </SheetDescription>
+        </SheetHeader>
+        <div className="space-y-4 px-4 pb-6 pt-2">
+          <Field id="sync-source" title="价目表来源">
+            <Picker
+              id="sync-source"
+              label="选择来源"
+              value={source}
+              items={syncSources}
+              onChange={(v) => {
+                setSource(v);
+                setResult(null);
+              }}
+            />
+          </Field>
+          {source === 'url' && (
+            <Field id="sync-url" title="自定义 JSON URL">
+              <Input
+                id="sync-url"
+                data-testid="sync-url"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="https://openrouter.ai/api/v1/models"
+              />
+            </Field>
+          )}
+          <Field id="sync-scope" title="匹配范围">
+            <Picker
+              id="sync-scope"
+              label="匹配范围"
+              value={scope}
+              items={syncScopes}
+              onChange={(v) => {
+                setScope(v);
+                setResult(null);
+              }}
+            />
+          </Field>
+          <div className="flex items-center justify-between gap-3 rounded-lg border p-3">
+            <div className="space-y-0.5">
+              <Label htmlFor="sync-overwrite">覆盖已有模型基价</Label>
+              <p className="text-xs text-muted-foreground">关闭时只填充未定价的模型，保留你手工改过的价格。</p>
+            </div>
+            <Switch
+              id="sync-overwrite"
+              data-testid="sync-overwrite"
+              checked={overwrite}
+              onCheckedChange={(v) => {
+                setOverwrite(v);
+                setResult(null);
+              }}
+            />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="sync-preview-btn"
+              disabled={runSync.isPending || (source === 'url' && !url.trim())}
+              onClick={() => runSync.mutate(true)}
+            >
+              预览匹配
+            </Button>
+            <Button
+              type="button"
+              data-testid="sync-apply-btn"
+              disabled={runSync.isPending || (source === 'url' && !url.trim())}
+              onClick={() => runSync.mutate(false)}
+            >
+              <RefreshCw className={runSync.isPending ? 'animate-spin' : ''} />
+              {runSync.isPending ? '同步中...' : '立即同步'}
+            </Button>
+          </div>
+          {result && (
+            <div className="space-y-3 rounded-lg border p-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant={result.dry_run ? 'secondary' : 'default'}>
+                  {result.dry_run ? '预览结果（未写入）' : '已写入模型基价'}
+                </Badge>
+                <span>匹配 {result.matched} / {result.active_models}</span>
+                <span>新增 {result.inserted}</span>
+                <span>更新 {result.updated}</span>
+                <span>跳过 {result.skipped}</span>
+              </div>
+              {result.items.length === 0 ? (
+                <p className="text-muted-foreground">当前没有匹配到可同步的模型。</p>
+              ) : (
+                <div className="max-h-64 divide-y overflow-y-auto rounded border">
+                  {result.items.slice(0, 40).map((item) => (
+                    <div key={item.model} className="flex flex-wrap items-center justify-between gap-2 p-2">
+                      <div className="min-w-0 flex-1 break-all">
+                        <p className="font-mono font-medium">{item.model}</p>
+                        <p className="text-muted-foreground">
+                          入 {fmtUsd(item.input)} · 出 {fmtUsd(item.output)}
+                          {item.cache_read != null ? ` · 缓存读 ${fmtUsd(item.cache_read)}` : ''}
+                        </p>
+                      </div>
+                      <Badge variant={item.action === 'skipped' ? 'outline' : 'secondary'}>
+                        {item.action === 'inserted' ? '新增' : item.action === 'updated' ? '更新' : '保留'}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </SheetContent>
+    </Sheet>
+  );
+}
 
 type Rate = {
   upstream_id: number;
@@ -558,7 +748,8 @@ export function ProcurementPage() {
   const [key, setKey] = useState(''),
     [tab, setTab] = useState(location.hash === '#images' ? 'images' : 'rates');
   const [edit, setEdit] = useState<Rate | null | undefined>(undefined),
-    [remove, setRemove] = useState<Rate | null>(null);
+    [remove, setRemove] = useState<Rate | null>(null),
+    [syncOpen, setSyncOpen] = useState(false);
   const [search, setSearch] = useState(''),
     [limit, setLimit] = useState(30);
   const group = groups.find((g) => String(g.id) === key) ?? groups[0];
@@ -630,6 +821,15 @@ export function ProcurementPage() {
                     setLimit(30);
                   }}
                 />
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="sync-prices-btn"
+                  onClick={() => setSyncOpen(true)}
+                >
+                  <RefreshCw />
+                  一键同步官价
+                </Button>
                 <Button
                   data-testid="add-rate"
                   disabled={!sites.length || rates.isError || rates.isPending}
@@ -737,6 +937,7 @@ export function ProcurementPage() {
           </TabsContent>
         ))}
       </Tabs>
+      {syncOpen && <PriceSyncSheet close={() => setSyncOpen(false)} />}
       {edit !== undefined && (
         <Editor
           sites={sites}

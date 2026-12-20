@@ -174,10 +174,11 @@ async fn run(
     let estimate =
         crate::cost::Estimate::request(&input.json, input.body.len(), input.is_image_request());
     let candidates = state
-        .plan_for(
+        .plan_for_request(
             principal,
             &input.request.model,
             &input.session,
+            &input.cache_key,
             id,
             estimate,
         )
@@ -263,8 +264,11 @@ impl Drop for Attempt {
             .map(|(s, reason)| (s.as_u16(), reason))
             .unwrap_or((499, "cancelled"));
         let elapsed = self.start.elapsed().as_millis() as u64;
+        let sample = self
+            .timing
+            .finish(self.start, reason == "ok", self.output_tokens);
         if let Some(permit) = self.permit.take() {
-            permit.finish(reason, elapsed);
+            permit.finish_with_timing(reason, elapsed, sample.ttft_ms, sample.output_tps);
         }
         r.state.record(
             &r.request_id,
@@ -276,9 +280,8 @@ impl Drop for Attempt {
             reason,
             elapsed,
             r.request.stream,
-            self.decision,
-            self.timing
-                .finish(self.start, reason == "ok", self.output_tokens),
+            self.decision.clone(),
+            sample,
         );
     }
 }
@@ -389,6 +392,11 @@ impl Relay {
                     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
                     if self.request.stream {
                         headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
+                    }
+                    if candidate.selection.fallback
+                        && let Ok(val) = HeaderValue::from_str(&candidate.model)
+                    {
+                        headers.insert("x-wangguan-fallback-model", val);
                     }
                     if input.download() {
                         headers.insert(

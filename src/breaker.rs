@@ -201,7 +201,7 @@ impl Breakers {
             // A full registry must not deny traffic to otherwise valid targets.
             return Some(Lease {
                 generation: None,
-                policy: *p,
+                policy: p.clone(),
             });
         };
         if let Some(until) = entry.deadline(p, now) {
@@ -214,7 +214,7 @@ impl Breakers {
         }
         Some(Lease {
             generation: Some(entry.generation.clone()),
-            policy: *p,
+            policy: p.clone(),
         })
     }
 
