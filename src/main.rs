@@ -31,6 +31,9 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let home = home_dir()?;
+    if env::args().nth(1).as_deref() == Some("--mcp") {
+        return wangguan_rs::mcp::run_stdio(&home).await;
+    }
     let host: IpAddr = env::var("WG_HOST")
         .unwrap_or_else(|_| "127.0.0.1".into())
         .parse()
@@ -82,10 +85,18 @@ async fn main() -> Result<()> {
     let (mut state, writer) = wangguan_rs::initialize(&home).await?;
     let update = state.enable_updates()?;
     let mut notify = update.clone();
-    let port = listener.local_addr()?.port();
+    let addr = listener.local_addr()?;
+    let port = addr.port();
+    let local_host = match addr.ip() {
+        IpAddr::V4(ip) if !ip.is_unspecified() => ip.to_string(),
+        IpAddr::V6(ip) if ip.is_unspecified() => "[::1]".into(),
+        IpAddr::V6(ip) => format!("[{ip}]"),
+        _ => "127.0.0.1".into(),
+    };
+    state.set_local_base(format!("http://{local_host}:{port}"));
     tracing::info!(
         "Gateway ready at http://{} (admin token in {}/admin.token)",
-        listener.local_addr()?,
+        addr,
         home.display()
     );
     let scheduler = tokio::spawn(state.clone().run_scheduler());

@@ -11,6 +11,7 @@ mod cost;
 mod dispatch;
 mod fleet;
 mod insights;
+pub mod mcp;
 mod meter;
 mod monitor;
 mod ops;
@@ -62,6 +63,15 @@ pub struct AppState {
     dispatch: Arc<dispatch::Dispatch>,
     status_page: Arc<status::Cache>,
     updates: Arc<update::Manager>,
+    local_base: Arc<std::sync::OnceLock<String>>,
+}
+impl AppState {
+    pub fn set_local_base(&self, base: String) {
+        let _ = self.local_base.set(base);
+    }
+    pub(crate) fn local_base(&self) -> Option<&str> {
+        self.local_base.get().map(String::as_str)
+    }
 }
 #[derive(Clone, Copy, sqlx::FromRow)]
 pub struct Principal {
@@ -200,6 +210,7 @@ pub async fn initialize(home: &FsPath) -> Result<(AppState, JoinHandle<()>)> {
             dispatch: Default::default(),
             status_page: Default::default(),
             updates: Arc::new(update::Manager::new(home)),
+            local_base: Arc::new(std::sync::OnceLock::new()),
         },
         writer,
     ))
@@ -427,6 +438,7 @@ pub fn router(s: AppState) -> Router {
         .nest("/backend-api/codex", codex)
         .route("/health", get(health))
         .route("/health/groups", get(status::public))
+        .merge(mcp::routes())
         .nest("/admin", management)
         .nest("/v1", inference)
         .fallback(ui::serve)

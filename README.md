@@ -103,6 +103,7 @@ curl -fsS http://127.0.0.1:8091/v1/models -H "Authorization: Bearer $WG_API_KEY"
 | `POST /admin/upstreams/{id}/sync` | 手动同步，失败保留原目录 |
 | `/admin/keys`、`/admin/keys/{id}` | 创建、改名、换组、启停、撤销 |
 | `GET /admin/requests` | 最近的转发尝试，支持 group_id、request_id、before、limit |
+| `POST /mcp`、`wangguan-rs --mcp` | 原生 MCP Server（Streamable HTTP 与 stdio 桥接），供 Claude Code / Codex / Cursor 等 Agent 调用 |
 
 每条上游配置包含一把主密钥和可选的额外凭据，可加入多个分组。换地址须重新填写上游密钥。编辑接口支持 revision 乐观锁。管理端更新凭据时若没有指定模型，将按新密钥重新发现。
 

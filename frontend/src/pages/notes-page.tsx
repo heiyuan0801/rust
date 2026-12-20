@@ -147,6 +147,23 @@ const client = new OpenAI({
 const models = await client.models.list();
 console.log(models.data.map((m) => m.id));`,
   },
+  {
+    id: 'mcp',
+    title: 'Agent MCP',
+    code: `# 方式 1：Streamable HTTP MCP（Claude Code / Codex / Cursor）
+# 用管理员令牌可管理与诊断网关；用下游 sk-wg-... Key 可按分组调用模型与生图
+claude mcp add --transport http wangguan http://127.0.0.1:8091/mcp \\
+  --header "Authorization: Bearer YOUR_ADMIN_OR_GROUP_TOKEN"
+
+# Codex CLI (~/.codex/config.toml)
+[mcp_servers.wangguan]
+url = "http://127.0.0.1:8091/mcp"
+bearer_token_env_var = "WG_MCP_TOKEN"
+
+# 方式 2：Stdio MCP（无需额外运行时，单二进制直连本机 8091）
+# command: /path/to/wangguan-rs
+# args: ["--mcp"]`,
+  },
 ];
 
 const THEME_ITEMS: Array<{ value: ThemeMode; label: string; icon: typeof Sun }> = [

@@ -28,6 +28,7 @@ const RESERVED_PREFIXES: &[&str] = &[
     "health",
     "oauth",
     "realtime",
+    "mcp",
 ];
 
 fn content_type(path: &str) -> &'static str {
