@@ -1,4 +1,4 @@
-// 职责: 提供 Wangguan 网关管理台纯领域逻辑与类型契约，对齐 docs/routing.md 与 Rust 后端全部接口字段、策略校验、计费余额/倍率格式化及错误脱敏。
+// 职责: 提供 PrismGate 网关管理台纯领域逻辑与类型契约，对齐 docs/routing.md 与 Rust 后端全部接口字段、策略校验、计费余额/倍率格式化及错误脱敏。
 // 关联文件:
 //   frontend/src/api/client.ts
 //   frontend/src/api/hooks.ts

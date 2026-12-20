@@ -1,5 +1,5 @@
 [package]
-name = "wangguan-rs"
+name = "prismgate"
 version = "0.3.0"
 description = "Group-scoped OpenAI-compatible relay gateway"
 edition = "2024"

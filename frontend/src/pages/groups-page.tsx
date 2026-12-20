@@ -1031,7 +1031,7 @@ export function GroupsPage() {
                               data-testid="group-policy-model-fallbacks"
                             />
                             <FieldDescription className="text-xs">
-                              每行一条规则（源模型 = 备用模型1, 备用模型2，支持 * 通配）。主模型全部上游不可用或失败时按顺序降级，响应头会附带 x-wangguan-fallback-model。
+                              每行一条规则（源模型 = 备用模型1, 备用模型2，支持 * 通配）。主模型全部上游不可用或失败时按顺序降级，响应头会附带 x-prismgate-fallback-model。
                             </FieldDescription>
                             {policyErrors.model_fallbacks && <FieldError>{policyErrors.model_fallbacks}</FieldError>}
                           </Field>

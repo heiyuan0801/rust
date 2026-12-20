@@ -6,7 +6,7 @@ fn costs_images_insights_and_archive() {
         .args([
             "-B",
             concat!(env!("CARGO_MANIFEST_DIR"), "/tests/insights.py"),
-            env!("CARGO_BIN_EXE_wangguan-rs"),
+            env!("CARGO_BIN_EXE_prismgate"),
         ])
         .status()
         .unwrap();

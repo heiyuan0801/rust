@@ -248,7 +248,7 @@ async fn send(s: &AppState, id: i64, kind: &str, text: &str) -> Result<(), ApiEr
             let mut req = s
                 .http
                 .post(url)
-                .json(&json!({"source":"wangguan","kind":kind,"message":text}));
+                .json(&json!({"source":"prismgate","kind":kind,"message":text}));
             if let Some(auth) = bearer {
                 req = req.bearer_auth(auth);
             }
@@ -279,9 +279,9 @@ async fn send(s: &AppState, id: i64, kind: &str, text: &str) -> Result<(), ApiEr
                 .from(from.parse().map_err(|_| failed())?)
                 .to(to.parse().map_err(|_| failed())?)
                 .subject(match kind {
-                    "low_balance" => "Wangguan · 上游余额不足".into(),
-                    "balance_recovered" => "Wangguan · 上游余额已恢复".into(),
-                    _ => format!("Wangguan · {kind}"),
+                    "low_balance" => "PrismGate · 上游余额不足".into(),
+                    "balance_recovered" => "PrismGate · 上游余额已恢复".into(),
+                    _ => format!("PrismGate · {kind}"),
                 })
                 .body(text.to_owned())
                 .map_err(|_| failed())?;
@@ -323,7 +323,7 @@ async fn test(State(s): State<AppState>, Path(id): Path<i64>, input: Input<Confi
     if kind == "webdav" {
         return Err(ApiError::bad("Use manual backup for WebDAV"));
     }
-    let result = send(&s, id, "test", "Wangguan notification test").await;
+    let result = send(&s, id, "test", "PrismGate notification test").await;
     record(&s, id, result.is_ok()).await?;
     result?;
     Ok(Json(json!({"ok":true})))
@@ -415,7 +415,7 @@ async fn alerts(s: &AppState) -> Result<(), ApiError> {
     if !exists {
         let Json(v) = totals(s, at - 86400).await?;
         let text = format!(
-            "Wangguan {date} | requests {} | successful {} | failed {} | tokens {} | check-ins {} | check-in failures {} | cost (nanos) {} | revenue (nanos) {}",
+            "PrismGate {date} | requests {} | successful {} | failed {} | tokens {} | check-ins {} | check-in failures {} | cost (nanos) {} | revenue (nanos) {}",
             v["requests"],
             v["success"],
             v["failed"],

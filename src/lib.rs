@@ -380,6 +380,22 @@ async fn protect(req: Request, next: Next) -> Response {
     res
 }
 
+/// Read an environment variable by its canonical `PRISMGATE_*` name,
+/// falling back to the legacy `WG_*` name for seamless upgrades.
+pub fn env_var(primary: &str, legacy: &str) -> Option<String> {
+    std::env::var(primary)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var(legacy).ok().filter(|v| !v.is_empty()))
+}
+
+/// OS-string variant of [`env_var`] for filesystem paths.
+pub fn env_var_os(primary: &str, legacy: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(primary)
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os(legacy).filter(|v| !v.is_empty()))
+}
+
 async fn health(State(s): State<AppState>) -> impl IntoResponse {
     if s.db.is_closed() {
         return ApiError::new(
@@ -389,7 +405,7 @@ async fn health(State(s): State<AppState>) -> impl IntoResponse {
         )
         .into_response();
     }
-    Json(json!({"status":"ok","version":env!("CARGO_PKG_VERSION"),"service":"wangguan-rs","database":crate::db::ENGINE})).into_response()
+    Json(json!({"status":"ok","version":env!("CARGO_PKG_VERSION"),"service":"prismgate","database":crate::db::ENGINE})).into_response()
 }
 
 pub fn router(s: AppState) -> Router {

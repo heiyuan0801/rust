@@ -9,14 +9,14 @@
 在可信的发布环境中，首次生成密钥对。下列命令使用现成的网关程序。它只把 Base64 公钥写到标准输出，拒绝覆盖现有私钥。
 
 ```sh
-wangguan-rs --update-keygen /private/signing.key
+prismgate --update-keygen /private/signing.key
 ```
 
 发布时使用目标版本的可执行文件，版本号采用递增的三段数字。查看程序版本、平台和库结构后签名，签名命令打包当前运行的这个程序。
 
 ```sh
-./wangguan-rs --update-info
-./wangguan-rs --sign-update /private/signing.key ./release "本次更新说明"
+./prismgate --update-info
+./prismgate --sign-update /private/signing.key ./release "本次更新说明"
 ```
 
 将 release 目录中的程序文件和 release.json 放在同一 HTTPS 目录。先上传程序，再替换清单。不要上传私钥。服务器应直接返回文件内容，不支持跳转或带令牌的地址。

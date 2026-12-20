@@ -232,7 +232,7 @@ function AppSidebarInner({
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton asChild size="lg" tooltip="Wangguan">
+            <SidebarMenuButton asChild size="lg" tooltip="PrismGate">
               <Link to="/" onClick={() => setOpenMobile(false)}>
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground">
                   <svg viewBox="0 0 24 24" className="size-4" fill="none" aria-hidden="true">
@@ -246,7 +246,7 @@ function AppSidebarInner({
                   </svg>
                 </span>
                 <div className="grid flex-1 text-left text-sm leading-tight">
-                  <span className="truncate font-semibold">Wangguan</span>
+                  <span className="truncate font-semibold">PrismGate</span>
                   <span className="truncate text-xs text-muted-foreground">网关控制面</span>
                 </div>
               </Link>
@@ -376,7 +376,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   };
 
   const currentTitle =
-    PAGE_TITLES[(pathname as RoutePath) in PAGE_TITLES ? (pathname as RoutePath) : '/'] ?? 'Wangguan';
+    PAGE_TITLES[(pathname as RoutePath) in PAGE_TITLES ? (pathname as RoutePath) : '/'] ?? 'PrismGate';
 
   const handleCopyApiBase = async () => {
     try {
@@ -437,7 +437,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <Breadcrumb className="min-w-0">
                   <BreadcrumbList>
                     <BreadcrumbItem className="hidden sm:inline-flex">
-                      <span className="text-muted-foreground">Wangguan</span>
+                      <span className="text-muted-foreground">PrismGate</span>
                     </BreadcrumbItem>
                     <BreadcrumbSeparator className="hidden sm:inline-flex" />
                     <BreadcrumbItem>

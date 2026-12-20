@@ -1,4 +1,4 @@
-// 职责: 基于 TanStack Query 封装 Wangguan 网关的全部真实读写 hooks，包括会话权限、分组及独立/全局调度策略、上游批量导入/高级选项/多密钥池/核价、选路预览与调度日志、项目与用户访问控制。
+// 职责: 基于 TanStack Query 封装 PrismGate 网关的全部真实读写 hooks，包括会话权限、分组及独立/全局调度策略、上游批量导入/高级选项/多密钥池/核价、选路预览与调度日志、项目与用户访问控制。
 // 关联文件:
 //   frontend/src/api/client.ts
 //   frontend/src/lib/gateway.ts

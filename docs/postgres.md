@@ -6,11 +6,11 @@
 
 1. 准备独立数据库和专用角色。首次运行需要创建模式和表的权限，也可预建一个此角色所有的空模式。每个模式只允许一个网关进程。需要一个持续持有会话锁的连接，另有最多 6 个业务连接。应直连 PostgreSQL 或使用会话级连接池。
 2. 将连接串通过安全的环境配置注入 `WG_DATABASE_URL`。远程 TCP 连接强制校验证书和主机名，私有证书可用连接参数 `sslrootcert` 指定 CA。不要把凭据写入命令历史、日志或版本库。
-3. 可选设置 `WG_PG_SCHEMA`，默认 `wangguan`。使用 1 至 63 个小写字母、数字或下划线，首位为字母，不能用系统保留的模式。使用独立的私有 `WG_HOME` 保存 `master.key` 和 `admin.token`。这两个文件仍需单独备份。
+3. 可选设置 `PRISMGATE_PG_SCHEMA`（兼容 `WG_PG_SCHEMA`），默认 `prismgate`。使用 1 至 63 个小写字母、数字或下划线，首位为字母，不能用系统保留的模式。使用独立的私有 `PRISMGATE_HOME` 保存 `master.key` 和 `admin.token`。这两个文件仍需单独备份。
 4. 启动对应程序。首次启动在单个事务内安装 v5 表结构。模式已有数据或主密钥不匹配时拒绝错误初始化。
 
 ```sh
-cargo run --locked --features postgres --bin wangguan-rs
+cargo run --locked --features postgres --bin prismgate
 ```
 
 保留 SQLite 与 PostgreSQL 两个独立程序时可分别指定 Cargo 的 `--target-dir`，避免默认输出路径相同。只设置环境变量不会改变 SQLite 版的数据库驱动。不要对同一数据同时运行两个版本。
@@ -24,7 +24,7 @@ cargo run --locked --features postgres --bin wangguan-rs
 3. 运行迁移程序。
 
 ```sh
-cargo run --locked --features postgres --bin wangguan-rs -- --import-sqlite
+cargo run --locked --features postgres --bin prismgate -- --import-sqlite
 ```
 
 4. 导入按只读 SQLite 快照复制历史账单、归档与成员关系、累计配额、转发和调度记录、模型价格、分组、密钥池、运维和通知配置等，校验行数与上游凭据绑定，保留自增 ID 高水位。临时 OAuth 会话、进程租约和路由缓存不迁移。目标表与触发器同事务提交，重复导入会拒绝覆盖。

@@ -70,7 +70,7 @@ fn version(v: &str) -> Result<[u32; 3]> {
 impl Release {
     fn new(data: &[u8], v: String, notes: String) -> Self {
         Self {
-            file: format!("wangguan-rs-{v}-{}", platform()),
+            file: format!("prismgate-{v}-{}", platform()),
             version: v,
             platform: platform(),
             schema: SCHEMA,
@@ -89,7 +89,8 @@ impl Release {
                 && self.sha256.len() == 64
                 && self.sha256.bytes().all(|c| c.is_ascii_hexdigit())
                 && self.notes.len() <= 4000
-                && self.file == format!("wangguan-rs-{}-{}", self.version, self.platform),
+                && (self.file == format!("prismgate-{}-{}", self.version, self.platform)
+                    || self.file == format!("wangguan-rs-{}-{}", self.version, self.platform)),
             "invalid release"
         );
         Ok(())
@@ -434,8 +435,7 @@ pub async fn activate(home: &Path, port: u16, lock: fs::File, p: Prepared) -> Re
 }
 
 fn health_host() -> String {
-    match std::env::var("WG_HOST")
-        .ok()
+    match crate::env_var("PRISMGATE_HOST", "WG_HOST")
         .and_then(|s| s.parse::<std::net::IpAddr>().ok())
     {
         Some(std::net::IpAddr::V4(ip)) if !ip.is_unspecified() => ip.to_string(),
@@ -453,6 +453,8 @@ async fn start(path: &Path, home: &Path, port: u16, version: &str) -> Result<()>
         .build()?;
     let probe_host = health_host();
     let mut child = tokio::process::Command::new(path)
+        .env("PRISMGATE_HOME", home)
+        .env("PRISMGATE_PORT", port.to_string())
         .env("WG_HOME", home)
         .env("WG_PORT", port.to_string())
         .spawn()?;
@@ -465,7 +467,7 @@ async fn start(path: &Path, home: &Path, port: u16, version: &str) -> Result<()>
             .await
             && r.status().is_success()
             && let Ok(v) = r.json::<Value>().await
-            && v["service"] == "wangguan-rs"
+            && (v["service"] == "prismgate" || v["service"] == "wangguan-rs")
             && v["version"] == version
         {
             if let Some(id) = child.id() {

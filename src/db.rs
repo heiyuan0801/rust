@@ -99,9 +99,10 @@ pub(crate) mod pg {
         home: &Path,
         import: bool,
     ) -> Result<(Pool, secrets::Vault, [u8; 32], Lease)> {
-        let raw = std::env::var("WG_DATABASE_URL")
-            .context("Set WG_DATABASE_URL for the PostgreSQL gateway")?;
-        let schema = std::env::var("WG_PG_SCHEMA").unwrap_or_else(|_| "wangguan".to_string());
+        let raw = crate::env_var("PRISMGATE_DATABASE_URL", "WG_DATABASE_URL")
+            .context("Set PRISMGATE_DATABASE_URL (or WG_DATABASE_URL) for the PostgreSQL gateway")?;
+        let schema = crate::env_var("PRISMGATE_PG_SCHEMA", "WG_PG_SCHEMA")
+            .unwrap_or_else(|| "prismgate".to_string());
         ensure!(
             !schema.is_empty()
                 && schema.len() <= 63
@@ -111,7 +112,7 @@ pub(crate) mod pg {
                 && schema
                     .bytes()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'),
-            "Invalid WG_PG_SCHEMA"
+            "Invalid PRISMGATE_PG_SCHEMA / WG_PG_SCHEMA"
         );
         let mut opts = raw
             .parse::<PgConnectOptions>()
@@ -167,7 +168,8 @@ pub(crate) mod pg {
                     .await?;
             ensure!(version == 5, "Unsupported PostgreSQL gateway schema");
             ensure!(
-                vault.open(&marker, "wangguan:pg").as_deref().ok() == Some("gateway"),
+                vault.open(&marker, "prismgate:pg").as_deref().ok() == Some("gateway")
+                    || vault.open(&marker, "wangguan:pg").as_deref().ok() == Some("gateway"),
                 "Mismatched master.key for PostgreSQL schema"
             );
         } else {
@@ -188,7 +190,7 @@ pub(crate) mod pg {
             sqlx::query("INSERT INTO gateway_schema(id,version,marker) VALUES(1,5,$1)")
                 .bind(
                     vault
-                        .seal("gateway", "wangguan:pg")
+                        .seal("gateway", "prismgate:pg")
                         .map_err(|_| anyhow::anyhow!("Cannot bind PostgreSQL vault"))?,
                 )
                 .execute(&mut *tx)

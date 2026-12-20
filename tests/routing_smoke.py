@@ -196,7 +196,7 @@ def main():
     binary = parser.parse_args().binary.resolve(strict=True)
     calls = []
     with ExitStack() as stack:
-        home = stack.enter_context(tempfile.TemporaryDirectory(prefix="wangguan-rs-routing-"))
+        home = stack.enter_context(tempfile.TemporaryDirectory(prefix="prismgate-routing-"))
         sites = [stack.enter_context(upstream(name, calls)) for name in ("unpriced", "standard", "budget")]
         private = {site.key for site in sites} | set(CLIENT_HEADERS.values())
         api = stack.enter_context(gateway(binary, Path(home), private))

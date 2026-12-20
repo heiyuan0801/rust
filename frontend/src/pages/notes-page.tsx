@@ -45,7 +45,8 @@ import {
 import { useAuthStore } from '@/stores/auth-store';
 import { useThemeStore, type ThemeMode } from '@/stores/theme-store';
 
-export const OPS_NOTES_STORAGE_KEY = 'wangguan.ops_notes_doc.v1';
+export const OPS_NOTES_STORAGE_KEY = 'prismgate.ops_notes_doc.v1';
+const LEGACY_OPS_NOTES_STORAGE_KEY = 'wangguan.ops_notes_doc.v1';
 
 export const DEFAULT_NOTES_DOC: JSONContent = {
   type: 'doc',
@@ -53,7 +54,7 @@ export const DEFAULT_NOTES_DOC: JSONContent = {
     {
       type: 'heading',
       attrs: { level: 2 },
-      content: [{ type: 'text', text: 'Wangguan 运维笔记' }],
+      content: [{ type: 'text', text: 'PrismGate 运维笔记' }],
     },
     {
       type: 'paragraph',
@@ -69,7 +70,10 @@ export const DEFAULT_NOTES_DOC: JSONContent = {
 
 function loadInitialNotesDoc(): JSONContent {
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(OPS_NOTES_STORAGE_KEY) : null;
+    const raw =
+      typeof localStorage !== 'undefined'
+        ? (localStorage.getItem(OPS_NOTES_STORAGE_KEY) ?? localStorage.getItem(LEGACY_OPS_NOTES_STORAGE_KEY))
+        : null;
     if (!raw) return DEFAULT_NOTES_DOC;
     const parsed = JSON.parse(raw) as unknown;
     if (parsed && typeof parsed === 'object' && (parsed as { type?: unknown }).type === 'doc') {
@@ -130,7 +134,7 @@ client = OpenAI(
 
 resp = client.responses.create(
     model="gpt-4o-mini",
-    input="你好，测试 Wangguan 网关",
+    input="你好，测试 PrismGate 网关",
 )
 print(resp.output_text)`,
   },
@@ -141,7 +145,7 @@ print(resp.output_text)`,
 
 const client = new OpenAI({
   baseURL: '${GATEWAY_API_BASE}',
-  apiKey: process.env.WANGGUAN_API_KEY ?? 'sk-wg-YOUR_KEY',
+  apiKey: process.env.PRISMGATE_API_KEY ?? 'sk-wg-YOUR_KEY',
 });
 
 const models = await client.models.list();
@@ -152,16 +156,16 @@ console.log(models.data.map((m) => m.id));`,
     title: 'Agent MCP',
     code: `# 方式 1：Streamable HTTP MCP（Claude Code / Codex / Cursor）
 # 用管理员令牌可管理与诊断网关；用下游 sk-wg-... Key 可按分组调用模型与生图
-claude mcp add --transport http wangguan http://127.0.0.1:8091/mcp \\
+claude mcp add --transport http prismgate http://127.0.0.1:8091/mcp \\
   --header "Authorization: Bearer YOUR_ADMIN_OR_GROUP_TOKEN"
 
 # Codex CLI (~/.codex/config.toml)
-[mcp_servers.wangguan]
+[mcp_servers.prismgate]
 url = "http://127.0.0.1:8091/mcp"
-bearer_token_env_var = "WG_MCP_TOKEN"
+bearer_token_env_var = "PRISMGATE_MCP_TOKEN"
 
 # 方式 2：Stdio MCP（无需额外运行时，单二进制直连本机 8091）
-# command: /path/to/wangguan-rs
+# command: /path/to/prismgate
 # args: ["--mcp"]`,
   },
 ];

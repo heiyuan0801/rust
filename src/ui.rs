@@ -1,4 +1,4 @@
-//! Serves the production React console from an explicit `WG_WEB_DIR`, the
+//! Serves the production React console from an explicit `PRISMGATE_WEB_DIR` (or `WG_WEB_DIR`), the
 //! compile-time embedded `frontend/dist` bundle, or the minimal `web/` stub.
 use crate::ApiError;
 use axum::{
@@ -141,8 +141,8 @@ pub(crate) async fn serve(method: Method, uri: Uri) -> Response {
     }
     let is_asset_like = trimmed.starts_with("assets/") || has_file_extension(trimmed);
 
-    // 1. Runtime override via WG_WEB_DIR (e.g. Docker volume or custom static bundle).
-    if let Some(dir) = env::var_os("WG_WEB_DIR").filter(|v| !v.is_empty()) {
+    // 1. Runtime override via PRISMGATE_WEB_DIR / WG_WEB_DIR (e.g. Docker volume or custom static bundle).
+    if let Some(dir) = crate::env_var_os("PRISMGATE_WEB_DIR", "WG_WEB_DIR") {
         let root = PathBuf::from(dir);
         if !trimmed.is_empty()
             && let Some(rel) = sanitize_rel(trimmed)

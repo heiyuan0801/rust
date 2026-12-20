@@ -8,12 +8,13 @@
 
 import { create } from 'zustand';
 
-const SESSION_KEY = 'wangguan.admin_token';
+const SESSION_KEY = 'prismgate.admin_token';
+const LEGACY_SESSION_KEY = 'wangguan.admin_token';
 
 function readSessionToken(): string {
   try {
     if (typeof sessionStorage === 'undefined') return '';
-    return sessionStorage.getItem(SESSION_KEY) ?? '';
+    return sessionStorage.getItem(SESSION_KEY) ?? sessionStorage.getItem(LEGACY_SESSION_KEY) ?? '';
   } catch {
     return '';
   }
@@ -24,8 +25,10 @@ function writeSessionToken(token: string): void {
     if (typeof sessionStorage === 'undefined') return;
     if (token) {
       sessionStorage.setItem(SESSION_KEY, token);
+      sessionStorage.removeItem(LEGACY_SESSION_KEY);
     } else {
       sessionStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem(LEGACY_SESSION_KEY);
     }
   } catch {
     // 浏览器禁用 sessionStorage 时退化为纯内存会话

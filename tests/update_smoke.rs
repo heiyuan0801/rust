@@ -9,7 +9,7 @@ fn update_switch_and_recovery() {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/update_smoke.py"
         ))
-        .arg(env!("CARGO_BIN_EXE_wangguan-rs"))
+        .arg(env!("CARGO_BIN_EXE_prismgate"))
         .status()
         .unwrap();
     assert!(result.success());

@@ -380,7 +380,7 @@ async fn download(State(s): State<AppState>, Path(id): Path<i64>) -> Result<Resp
             ),
             (
                 header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"wangguan-billing-{id}.ndjson\""),
+                format!("attachment; filename=\"prismgate-billing-{id}.ndjson\""),
             ),
         ],
         text,

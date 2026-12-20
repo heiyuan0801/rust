@@ -1,5 +1,5 @@
 // Run a pre-existing executable against loopback-only providers and disposable data.
-// node scripts/bench.mjs target/debug/wangguan-rs [other/binary]
+// node scripts/bench.mjs target/debug/prismgate [other/binary]
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';

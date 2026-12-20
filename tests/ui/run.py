@@ -61,8 +61,8 @@ class ConsoleRelay(Handler):
 
 
 def main():
-    binary = Path(os.getenv("WG_TEST_BINARY", ROOT / "target/debug/wangguan-rs")).resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="wangguan-ui-") as temp:
+    binary = Path(os.getenv("WG_TEST_BINARY", ROOT / "target/debug/prismgate")).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="prismgate-ui-") as temp:
         home = Path(temp)
         calls = []
         with upstream("alpha", calls) as site, gateway(binary, home, {site.key}) as api:

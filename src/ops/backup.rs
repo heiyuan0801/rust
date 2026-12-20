@@ -4,7 +4,8 @@ use super::*;
 use axum::extract::DefaultBodyLimit;
 use sqlx::{Row, ValueRef};
 
-const FORMAT: &str = "wangguan-config-v1";
+const FORMAT: &str = "prismgate-config-v1";
+const LEGACY_FORMAT: &str = "wangguan-config-v1";
 const LIMIT: usize = 24 * 1024 * 1024;
 const TABLES: &[&str] = &[
     "gateway_defaults",
@@ -142,11 +143,11 @@ async fn snapshot(s: &AppState) -> Result<Archive, ApiError> {
 }
 
 fn unpack(s: &AppState, data: &Archive) -> Result<Vec<Table>, ApiError> {
-    if data.format != FORMAT || data.archive.len() > LIMIT {
+    if (data.format != FORMAT && data.format != LEGACY_FORMAT) || data.archive.len() > LIMIT {
         return Err(invalid());
     }
     let bytes = B64.decode(&data.archive).map_err(|_| invalid())?;
-    let tables: Vec<Table> = open(s, &bytes, FORMAT).map_err(|_| invalid())?;
+    let tables: Vec<Table> = open(s, &bytes, &data.format).map_err(|_| invalid())?;
     if (tables.len() != TABLES.len() && tables.len() + 2 != TABLES.len())
         || tables.iter().zip(TABLES).any(|(t, n)| t.name != *n)
     {

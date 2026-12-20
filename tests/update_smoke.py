@@ -59,13 +59,13 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b'{"service":"wangguan-rs","version":"0.0.9"}')
+        self.wfile.write(b'{"service":"prismgate","version":"0.0.9"}')
     def log_message(self,*args): pass
 HTTPServer(('127.0.0.1',int(os.environ['WG_PORT'])), H).serve_forever()
 '''%(json.dumps(marker),fault)
             artifact=fixture.encode()
             (stage/'previous.bin').write_bytes(artifact)
-            metadata=dict(marker,file='wangguan-rs-0.0.9-'+marker['platform'],bytes=len(artifact),
+            metadata=dict(marker,file='prismgate-0.0.9-'+marker['platform'],bytes=len(artifact),
                           notes='',sha256=hashlib.sha256(artifact).hexdigest())
             (stage/'previous.json').write_text(json.dumps(metadata))
             change={'version':'0.0.9','sha256':'','confirm':True}

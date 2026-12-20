@@ -13,7 +13,7 @@ async fn postgres_database() {
     let mut db = sqlx::PgConnection::connect(&url)
         .await
         .expect("connect to PostgreSQL test database");
-    let engine = env!("CARGO_BIN_EXE_wangguan-rs");
+    let engine = env!("CARGO_BIN_EXE_prismgate");
     for script in [
         "smoke",
         "routing_smoke",
@@ -24,7 +24,7 @@ async fn postgres_database() {
     ] {
         let name = format!(
             "wg_test_{}",
-            wangguan_rs::random_id()
+            prismgate::random_id()
                 .to_ascii_lowercase()
                 .replace('-', "_")
         );

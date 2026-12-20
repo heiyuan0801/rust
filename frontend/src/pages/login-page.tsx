@@ -106,7 +106,7 @@ export function LoginPage() {
               />
             </svg>
           </span>
-          <span className="text-base font-semibold tracking-tight text-foreground">Wangguan</span>
+          <span className="text-base font-semibold tracking-tight text-foreground">PrismGate</span>
         </div>
 
         <Card>
@@ -145,7 +145,7 @@ export function LoginPage() {
                   <FieldDescription className="text-xs">
                     本机管理员默认路径：
                     <code className="font-mono text-[11px] text-foreground [overflow-wrap:anywhere]">
-                      ~/Library/Application Support/Wangguan-RS/admin.token
+                      ~/Library/Application Support/PrismGate/admin.token
                     </code>
                   </FieldDescription>
                 </Field>

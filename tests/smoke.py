@@ -1,4 +1,4 @@
-"""Run from the project root: python3 tests/smoke.py ./target/debug/wangguan-rs"""
+"""Run from the project root: python3 tests/smoke.py ./target/debug/prismgate"""
 
 import argparse
 import json
@@ -327,7 +327,7 @@ def main():
     parser.add_argument("binary", type=Path)
     args = parser.parse_args()
     calls = []
-    with tempfile.TemporaryDirectory(prefix="wangguan-rs-smoke-") as directory:
+    with tempfile.TemporaryDirectory(prefix="prismgate-smoke-") as directory:
         with upstream("alpha", calls) as first, upstream("beta", calls) as second:
             exercise(args.binary.resolve(strict=True), Path(directory), first, second, calls)
 

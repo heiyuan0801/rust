@@ -17,33 +17,33 @@ COPY migrations ./migrations
 COPY web ./web
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 RUN if [ -n "$CARGO_FEATURES" ]; then \
-      cargo build --release --locked --features "$CARGO_FEATURES" --bin wangguan-rs; \
+      cargo build --release --locked --features "$CARGO_FEATURES" --bin prismgate; \
     else \
-      cargo build --release --locked --bin wangguan-rs; \
+      cargo build --release --locked --bin prismgate; \
     fi \
-    && strip /app/target/release/wangguan-rs
+    && strip /app/target/release/prismgate
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --create-home --shell /usr/sbin/nologin wangguan \
+    && useradd --system --uid 10001 --create-home --shell /usr/sbin/nologin prismgate \
     && mkdir -p /data \
-    && chown wangguan:wangguan /data \
+    && chown prismgate:prismgate /data \
     && chmod 0700 /data
 
-COPY --from=rust-builder /app/target/release/wangguan-rs /usr/local/bin/wangguan-rs
+COPY --from=rust-builder /app/target/release/prismgate /usr/local/bin/prismgate
 
-USER wangguan
+USER prismgate
 WORKDIR /data
-ENV WG_HOME=/data \
-    WG_HOST=0.0.0.0 \
-    WG_PORT=8091
+ENV PRISMGATE_HOME=/data \
+    PRISMGATE_HOST=0.0.0.0 \
+    PRISMGATE_PORT=8091
 
 EXPOSE 8091
 VOLUME ["/data"]
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:${WG_PORT}/health || exit 1
+    CMD curl -fsS http://127.0.0.1:${PRISMGATE_PORT}/health || exit 1
 
-ENTRYPOINT ["/usr/local/bin/wangguan-rs"]
+ENTRYPOINT ["/usr/local/bin/prismgate"]

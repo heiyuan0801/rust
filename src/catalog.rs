@@ -47,7 +47,7 @@ fn model_info(id: String) -> ModelInfo {
         id,
         object: "model",
         created: 0,
-        owned_by: "wangguan-rs",
+        owned_by: "prismgate",
     }
 }
 async fn list(

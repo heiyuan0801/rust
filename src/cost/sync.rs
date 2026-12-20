@@ -1,4 +1,4 @@
-//! Official model price catalog sync (built-in table, OpenRouter, LiteLLM, or trusted JSON URL).
+//! Official model price catalog sync (models.dev, built-in table, OpenRouter, LiteLLM, or trusted JSON URL).
 //! Writes official USD/1M-token reference prices into `meter_prices`; per-upstream
 //! effective multipliers then automatically derive real procurement costs in `Book::quote`.
 use crate::{ApiError, AppState, meter::price::Price, now};
@@ -6,17 +6,18 @@ use axum::{Json, extract::State};
 use futures_util::StreamExt;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     net::IpAddr,
     time::Duration,
 };
 
+const MODELS_DEV_URL: &str = "https://models.dev/api.json";
 const OPENROUTER_URL: &str = "https://openrouter.ai/api/v1/models";
 const LITELLM_URL: &str =
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
-const MAX_FEED_BYTES: usize = 16 * 1024 * 1024;
+const MAX_FEED_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 struct ReferenceRate {
@@ -177,7 +178,7 @@ async fn fetch_feed_json(url: Url) -> Result<Value, ApiError> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
         .user_agent(crate::fleet::UA_BROWSER)
         .build()
         .map_err(|_| ApiError::internal())?;
@@ -195,14 +196,14 @@ async fn fetch_feed_json(url: Url) -> Result<Value, ApiError> {
         .content_length()
         .is_some_and(|n| n as usize > MAX_FEED_BYTES)
     {
-        return Err(ApiError::bad("远程价目表体积超过 16MB 限制"));
+        return Err(ApiError::bad("远程价目表体积超过 32MB 限制"));
     }
     let mut body = Vec::new();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|_| ApiError::upstream("读取远程价目表中断"))?;
         if body.len().saturating_add(chunk.len()) > MAX_FEED_BYTES {
-            return Err(ApiError::bad("远程价目表体积超过 16MB 限制"));
+            return Err(ApiError::bad("远程价目表体积超过 32MB 限制"));
         }
         body.extend_from_slice(&chunk);
     }
@@ -219,6 +220,141 @@ fn parse_per_token(v: Option<&Value>) -> Option<f64> {
         return None;
     }
     Some(n * 1_000_000.0)
+}
+
+fn parse_per_million(v: Option<&Value>) -> Option<f64> {
+    let n = match v? {
+        Value::Number(num) => num.as_f64()?,
+        Value::String(s) => s.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    if !n.is_finite() || n < 0.0 || n > 1_000_000.0 {
+        return None;
+    }
+    Some(n)
+}
+
+fn native_models_dev_providers(model_lower: &str) -> &'static [&'static str] {
+    if model_lower.starts_with("gpt-")
+        || model_lower.starts_with("o1")
+        || model_lower.starts_with("o3")
+        || model_lower.starts_with("o4")
+        || model_lower.starts_with("chatgpt-")
+        || model_lower.starts_with("codex-")
+    {
+        &["openai"]
+    } else if model_lower.starts_with("claude-") {
+        &["anthropic"]
+    } else if model_lower.starts_with("gemini-")
+        || model_lower.starts_with("gemma-")
+        || model_lower.starts_with("imagen-")
+    {
+        &["google"]
+    } else if model_lower.starts_with("deepseek-") {
+        &["deepseek"]
+    } else if model_lower.starts_with("grok-") {
+        &["xai"]
+    } else if model_lower.starts_with("glm-") || model_lower.starts_with("chatglm") {
+        &["zhipuai", "zai"]
+    } else if model_lower.starts_with("qwen")
+        || model_lower.starts_with("qwq")
+        || model_lower.starts_with("qvq")
+    {
+        &["alibaba", "alibaba-cn"]
+    } else if model_lower.starts_with("kimi-") || model_lower.starts_with("moonshot-") {
+        &["moonshotai", "moonshotai-cn"]
+    } else if model_lower.starts_with("minimax-") || model_lower.starts_with("abab") {
+        &["minimax", "minimax-cn"]
+    } else if model_lower.starts_with("mistral-")
+        || model_lower.starts_with("codestral")
+        || model_lower.starts_with("pixtral")
+        || model_lower.starts_with("ministral")
+    {
+        &["mistral"]
+    } else {
+        &[]
+    }
+}
+
+fn parse_models_dev(obj: &Map<String, Value>) -> Vec<ReferenceRate> {
+    const MAJOR_PROVIDERS: &[&str] = &[
+        "openrouter",
+        "opencode",
+        "azure",
+        "amazon-bedrock",
+        "google-vertex",
+        "vercel",
+    ];
+    let mut ranked: Vec<((u8, usize), String, String, ReferenceRate)> = Vec::new();
+    for (prov_id, prov_val) in obj {
+        let Some(models) = prov_val.get("models").and_then(Value::as_object) else {
+            continue;
+        };
+        let prov_lower = prov_id.to_ascii_lowercase();
+        for (mid, item) in models {
+            let Some(cost) = item.get("cost").and_then(Value::as_object) else {
+                continue;
+            };
+            let (Some(input), Some(output)) = (
+                parse_per_million(cost.get("input")),
+                parse_per_million(cost.get("output")),
+            ) else {
+                continue;
+            };
+            if input == 0.0 && output == 0.0 {
+                continue;
+            }
+            let raw_id = mid.trim();
+            if raw_id.is_empty() {
+                continue;
+            }
+            let base = raw_id
+                .rsplit_once('/')
+                .map(|(_, t)| t)
+                .unwrap_or(raw_id)
+                .to_ascii_lowercase();
+            let natives = native_models_dev_providers(&base);
+            let tier = if let Some(pos) = natives.iter().position(|&p| p == prov_lower) {
+                (0u8, pos)
+            } else if let Some(pos) = MAJOR_PROVIDERS.iter().position(|&p| p == prov_lower) {
+                (1u8, pos)
+            } else if !raw_id.contains('/') {
+                (2u8, 0)
+            } else {
+                (3u8, 0)
+            };
+            let matched_from = if raw_id.contains('/') {
+                format!("{prov_id}:{raw_id}")
+            } else {
+                format!("{prov_id}/{raw_id}")
+            };
+            ranked.push((
+                tier,
+                prov_lower.clone(),
+                base,
+                ReferenceRate {
+                    model: matched_from,
+                    input,
+                    output,
+                    cache_read: parse_per_million(cost.get("cache_read")),
+                    cache_write: parse_per_million(cost.get("cache_write")),
+                },
+            ));
+        }
+    }
+    ranked.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.3.model.cmp(&b.3.model))
+    });
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for (_, _, base, rate) in ranked {
+        if seen.insert(base) {
+            out.push(rate);
+        }
+    }
+    out
 }
 
 fn parse_feed(v: &Value) -> Result<Vec<ReferenceRate>, ApiError> {
@@ -250,34 +386,43 @@ fn parse_feed(v: &Value) -> Result<Vec<ReferenceRate>, ApiError> {
             });
         }
     } else if let Some(obj) = v.as_object() {
-        // LiteLLM `model_prices_and_context_window.json` format
-        for (id, item) in obj {
-            if id == "sample_spec" {
-                continue;
+        let is_models_dev = obj
+            .values()
+            .take(24)
+            .any(|val| val.get("models").and_then(Value::as_object).is_some());
+        if is_models_dev {
+            // anomalyco/models.dev (`https://models.dev/api.json`) provider -> models map
+            out = parse_models_dev(obj);
+        } else {
+            // LiteLLM `model_prices_and_context_window.json` format
+            for (id, item) in obj {
+                if id == "sample_spec" {
+                    continue;
+                }
+                let Some(map) = item.as_object() else {
+                    continue;
+                };
+                let (Some(input), Some(output)) = (
+                    parse_per_token(map.get("input_cost_per_token")),
+                    parse_per_token(map.get("output_cost_per_token")),
+                ) else {
+                    continue;
+                };
+                if input == 0.0 && output == 0.0 {
+                    continue;
+                }
+                out.push(ReferenceRate {
+                    model: id.trim().to_owned(),
+                    input,
+                    output,
+                    cache_read: parse_per_token(map.get("cache_read_input_token_cost")),
+                    cache_write: parse_per_token(map.get("cache_creation_input_token_cost")),
+                });
             }
-            let Some(map) = item.as_object() else {
-                continue;
-            };
-            let (Some(input), Some(output)) = (
-                parse_per_token(map.get("input_cost_per_token")),
-                parse_per_token(map.get("output_cost_per_token")),
-            ) else {
-                continue;
-            };
-            if input == 0.0 && output == 0.0 {
-                continue;
-            }
-            out.push(ReferenceRate {
-                model: id.trim().to_owned(),
-                input,
-                output,
-                cache_read: parse_per_token(map.get("cache_read_input_token_cost")),
-                cache_write: parse_per_token(map.get("cache_creation_input_token_cost")),
-            });
         }
     } else {
         return Err(ApiError::bad(
-            "无法识别的价目表格式，请使用 OpenRouter 或 LiteLLM JSON",
+            "无法识别的价目表格式，请使用 models.dev、OpenRouter 或 LiteLLM JSON",
         ));
     }
     if out.is_empty() {
@@ -385,6 +530,9 @@ pub(super) async fn sync_prices(
         return Err(ApiError::bad("scope 必须为 active 或 all"));
     }
     let rates = match req.source.as_str() {
+        "models_dev" | "models.dev" => {
+            parse_feed(&fetch_feed_json(validate_feed_url(MODELS_DEV_URL)?).await?)?
+        }
         "builtin" => builtin_catalog(),
         "openrouter" => parse_feed(&fetch_feed_json(validate_feed_url(OPENROUTER_URL)?).await?)?,
         "litellm" => parse_feed(&fetch_feed_json(validate_feed_url(LITELLM_URL)?).await?)?,
@@ -397,7 +545,7 @@ pub(super) async fn sync_prices(
         }
         _ => {
             return Err(ApiError::bad(
-                "source 必须为 builtin、openrouter、litellm 或 url",
+                "source 必须为 models_dev、builtin、openrouter、litellm 或 url",
             ));
         }
     };
@@ -553,5 +701,62 @@ mod tests {
         assert_eq!(ll_rates.len(), 1);
         assert!((ll_rates[0].input - 2.5).abs() < 1e-6);
         assert!((ll_rates[0].cache_read.unwrap() - 1.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parses_models_dev_with_native_provider_priority() {
+        let md = json!({
+            "reseller-x": {
+                "id": "reseller-x",
+                "models": {
+                    "openai/gpt-6.3-astra": {
+                        "cost": { "input": 12.0, "output": 60.0 }
+                    },
+                    "glm-5.3-flash": {
+                        "cost": { "input": 0.9, "output": 2.0 }
+                    }
+                }
+            },
+            "alibaba-cn": {
+                "id": "alibaba-cn",
+                "models": {
+                    "ZHIPU/GLM-5.3-Flash": {
+                        "cost": { "input": 0.25, "output": 0.9 }
+                    }
+                }
+            },
+            "openai": {
+                "id": "openai",
+                "models": {
+                    "gpt-6.3-astra": {
+                        "cost": { "input": 8.0, "output": 40.0, "cache_read": 0.4, "cache_write": 10.0 }
+                    },
+                    "free-model": {
+                        "cost": { "input": 0.0, "output": 0.0 }
+                    }
+                }
+            },
+            "zhipuai": {
+                "id": "zhipuai",
+                "models": {
+                    "glm-5.3-flash": {
+                        "cost": { "input": 0.12, "output": 0.42, "cache_read": 0.03 }
+                    }
+                }
+            }
+        });
+        let rates = parse_feed(&md).unwrap();
+        assert_eq!(rates.len(), 2);
+        let idx = build_index(&rates);
+        let gpt = &rates[idx["gpt-6.3-astra"]];
+        assert_eq!(gpt.model, "openai/gpt-6.3-astra");
+        assert!((gpt.input - 8.0).abs() < 1e-6);
+        assert!((gpt.output - 40.0).abs() < 1e-6);
+        assert!((gpt.cache_read.unwrap() - 0.4).abs() < 1e-6);
+        assert!((gpt.cache_write.unwrap() - 10.0).abs() < 1e-6);
+
+        let glm = &rates[idx["glm-5.3-flash"]];
+        assert_eq!(glm.model, "zhipuai/glm-5.3-flash");
+        assert!((glm.input - 0.12).abs() < 1e-6);
     }
 }

@@ -38,7 +38,7 @@ function LocalPreview({ blob, number }: { blob: Blob; number: number }) {
           {blob.type.split('/')[1].toUpperCase()} · {Math.ceil(blob.size / 1024)} KiB
         </span>
         <Button asChild size="sm" variant="outline">
-          <a href={src} download={'wangguan-' + number + '.' + blob.type.split('/')[1]}>
+          <a href={src} download={'prismgate-' + number + '.' + blob.type.split('/')[1]}>
             <Download />
             保存图片
           </a>

@@ -263,7 +263,7 @@ async fn model_fallback_chain_and_max_output_tokens_cap_work_end_to_end() {
     assert_eq!(r.status(), 200);
     assert_eq!(
         r.headers()
-            .get("x-wangguan-fallback-model")
+            .get("x-prismgate-fallback-model")
             .and_then(|v| v.to_str().ok()),
         Some("claude-sonnet-4-6")
     );

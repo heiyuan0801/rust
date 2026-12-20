@@ -22,7 +22,7 @@
 明细中的 `*_nanos` 使用十亿分之一美元的整数。历史价格只取原始结算快照，后续调整价格不会重算归档。下载后可在 macOS 使用下方命令，将结果与「查看 SHA-256 摘要」中显示的值对照。不要在校验前重新排版、改动字符编码或换行符。
 
 ```sh
-shasum -a 256 wangguan-billing-1.ndjson
+shasum -a 256 prismgate-billing-1.ndjson
 ```
 
 ## 管理接口

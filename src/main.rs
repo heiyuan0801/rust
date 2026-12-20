@@ -9,15 +9,27 @@ use std::{
 use tokio::net::TcpListener;
 
 fn home_dir() -> Result<PathBuf> {
-    if let Some(path) = env::var_os("WG_HOME") {
+    if let Some(path) = prismgate::env_var_os("PRISMGATE_HOME", "WG_HOME") {
         return Ok(PathBuf::from(path));
     }
-    let home =
-        PathBuf::from(env::var_os("HOME").context("Set WG_HOME to a private data directory")?);
-    if cfg!(target_os = "macos") {
-        Ok(home.join("Library/Application Support/Wangguan-RS"))
+    let home = PathBuf::from(
+        env::var_os("HOME").context("Set PRISMGATE_HOME (or WG_HOME) to a private data directory")?,
+    );
+    let (primary, legacy) = if cfg!(target_os = "macos") {
+        (
+            home.join("Library/Application Support/PrismGate"),
+            home.join("Library/Application Support/Wangguan-RS"),
+        )
     } else {
-        Ok(home.join(".local/share/wangguan-rs"))
+        (
+            home.join(".local/share/prismgate"),
+            home.join(".local/share/wangguan-rs"),
+        )
+    };
+    if !primary.exists() && legacy.exists() {
+        Ok(legacy)
+    } else {
+        Ok(primary)
     }
 }
 
@@ -27,21 +39,21 @@ async fn main() -> Result<()> {
         .with_max_level(tracing::Level::INFO)
         .with_ansi(false)
         .init();
-    if wangguan_rs::update::packaging_command()? {
+    if prismgate::update::packaging_command()? {
         return Ok(());
     }
     let home = home_dir()?;
     if env::args().nth(1).as_deref() == Some("--mcp") {
-        return wangguan_rs::mcp::run_stdio(&home).await;
+        return prismgate::mcp::run_stdio(&home).await;
     }
-    let host: IpAddr = env::var("WG_HOST")
-        .unwrap_or_else(|_| "127.0.0.1".into())
+    let host: IpAddr = prismgate::env_var("PRISMGATE_HOST", "WG_HOST")
+        .unwrap_or_else(|| "127.0.0.1".into())
         .parse()
-        .context("Invalid WG_HOST")?;
-    let port: u16 = env::var("WG_PORT")
-        .unwrap_or_else(|_| "8091".into())
+        .context("Invalid PRISMGATE_HOST / WG_HOST")?;
+    let port: u16 = prismgate::env_var("PRISMGATE_PORT", "WG_PORT")
+        .unwrap_or_else(|| "8091".into())
         .parse()
-        .context("Invalid WG_PORT")?;
+        .context("Invalid PRISMGATE_PORT / WG_PORT")?;
     let mut dir = fs::DirBuilder::new();
     dir.recursive(true);
     #[cfg(unix)]
@@ -51,13 +63,13 @@ async fn main() -> Result<()> {
     }
     dir.create(&home)?;
     let meta = fs::symlink_metadata(&home)?;
-    ensure!(meta.is_dir(), "Invalid WG_HOME directory");
+    ensure!(meta.is_dir(), "Invalid PRISMGATE_HOME directory");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         ensure!(
             meta.permissions().mode() & 0o077 == 0,
-            "WG_HOME must be private (0700)"
+            "PRISMGATE_HOME must be private (0700)"
         );
     }
     let lock = OpenOptions::new()
@@ -72,7 +84,7 @@ async fn main() -> Result<()> {
         anyhow::bail!("--import-sqlite requires the postgres feature");
         #[cfg(feature = "postgres")]
         {
-            wangguan_rs::import_sqlite(&home).await?;
+            prismgate::import_sqlite(&home).await?;
             tracing::info!(
                 "SQLite v5 copied to PostgreSQL. Verify the destination before starting it."
             );
@@ -82,7 +94,7 @@ async fn main() -> Result<()> {
     let listener = TcpListener::bind((host, port))
         .await
         .context("Cannot bind gateway")?;
-    let (mut state, writer) = wangguan_rs::initialize(&home).await?;
+    let (mut state, writer) = prismgate::initialize(&home).await?;
     let update = state.enable_updates()?;
     let mut notify = update.clone();
     let addr = listener.local_addr()?;
@@ -95,12 +107,12 @@ async fn main() -> Result<()> {
     };
     state.set_local_base(format!("http://{local_host}:{port}"));
     tracing::info!(
-        "Gateway ready at http://{} (admin token in {}/admin.token)",
+        "PrismGate ready at http://{} (admin token in {}/admin.token)",
         addr,
         home.display()
     );
     let scheduler = tokio::spawn(state.clone().run_scheduler());
-    axum::serve(listener, wangguan_rs::router(state))
+    axum::serve(listener, prismgate::router(state))
         .with_graceful_shutdown(async move {
             tokio::select! {_=shutdown()=>{},_=notify.changed()=>{}}
         })
@@ -110,7 +122,7 @@ async fn main() -> Result<()> {
     let _ = tokio::time::timeout(Duration::from_secs(5), writer).await;
     let pending = update.borrow().clone();
     if let Some(pending) = pending {
-        wangguan_rs::update::activate(&home, port, lock, pending).await?;
+        prismgate::update::activate(&home, port, lock, pending).await?;
     }
     Ok(())
 }

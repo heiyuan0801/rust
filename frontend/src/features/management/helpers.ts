@@ -29,7 +29,8 @@ import type {
   UsageFilters,
 } from './types';
 
-export const BACKUP_ARCHIVE_FORMAT = 'wangguan-config-v1';
+export const BACKUP_ARCHIVE_FORMAT = 'prismgate-config-v1';
+export const LEGACY_BACKUP_ARCHIVE_FORMAT = 'wangguan-config-v1';
 export const BACKUP_ARCHIVE_MAX_BYTES = 24 * 1024 * 1024;
 export const DEFAULT_OAUTH_REDIRECT_URI = 'http://127.0.0.1:8091/oauth/callback';
 
@@ -1068,7 +1069,7 @@ export function parseBackupArchiveJson(raw: string): ValidationResult<BackupArch
     return { ok: false, error: '配置档案结构无效。' };
   }
   const rec = parsed as { format?: unknown; archive?: unknown };
-  if (rec.format !== BACKUP_ARCHIVE_FORMAT) {
+  if (rec.format !== BACKUP_ARCHIVE_FORMAT && rec.format !== LEGACY_BACKUP_ARCHIVE_FORMAT) {
     return { ok: false, error: `档案格式不匹配，仅支持 ${BACKUP_ARCHIVE_FORMAT}。` };
   }
   if (typeof rec.archive !== 'string' || !rec.archive.trim() || rec.archive.length > BACKUP_ARCHIVE_MAX_BYTES) {

@@ -1,5 +1,5 @@
 //! Native Model Context Protocol (MCP) server over Streamable HTTP (`/mcp`)
-//! plus a zero-dependency stdio bridge (`wangguan-rs --mcp`).
+//! plus a zero-dependency stdio bridge (`prismgate --mcp`).
 //!
 //! Authentication reuses existing credentials with strict role separation:
 //! - Downstream API key (`sk-wg-...`): group-scoped model & image calling tools.
@@ -224,7 +224,7 @@ fn downstream_tools() -> Vec<Value> {
         ),
         tool_def(
             "chat_completion",
-            "Call an AI chat model through Wangguan gateway (uses group routing, lowest-cost/balanced scoring, prompt cache sticky, circuit breaker and fallback chains).",
+            "Call an AI chat model through PrismGate gateway (uses group routing, lowest-cost/balanced scoring, prompt cache sticky, circuit breaker and fallback chains).",
             json!({
                 "model": { "type": "string", "description": "Model name from list_models" },
                 "prompt": { "type": "string", "description": "User prompt text (shorthand when messages is omitted)" },
@@ -242,7 +242,7 @@ fn downstream_tools() -> Vec<Value> {
         ),
         tool_def(
             "generate_image",
-            "Generate an image through Wangguan gateway's image routing & fallback pool.",
+            "Generate an image through PrismGate gateway's image routing & fallback pool.",
             json!({
                 "model": { "type": "string", "description": "Image model name (e.g. gpt-image-2)" },
                 "prompt": { "type": "string", "description": "Image generation prompt" },
@@ -258,7 +258,7 @@ fn admin_tools() -> Vec<Value> {
     vec![
         tool_def(
             "gateway_status",
-            "Get Wangguan gateway health, version, DB engine, live runtime performance metrics, and all group statuses.",
+            "Get PrismGate gateway health, version, DB engine, live runtime performance metrics, and all group statuses.",
             json!({}),
             &[],
         ),
@@ -371,9 +371,9 @@ fn admin_tools() -> Vec<Value> {
         ),
         tool_def(
             "sync_official_prices",
-            "Sync official USD/1M-token model reference prices (builtin, openrouter, litellm, or custom HTTPS URL).",
+            "Sync official USD/1M-token model reference prices (models_dev from anomalyco/models.dev, builtin, openrouter, litellm, or custom HTTPS URL).",
             json!({
-                "source": { "type": "string", "enum": ["builtin", "openrouter", "litellm", "url"], "description": "Price source (default builtin)" },
+                "source": { "type": "string", "enum": ["models_dev", "builtin", "openrouter", "litellm", "url"], "description": "Price source (default models_dev)" },
                 "url": { "type": "string", "description": "Required when source=url" },
                 "scope": { "type": "string", "enum": ["active", "all"], "description": "Sync only active models or full catalog (default active)" },
                 "overwrite": { "type": "boolean", "description": "Overwrite existing prices (default false)" },
@@ -892,7 +892,7 @@ async fn execute_admin_tool(
         }
         "sync_official_prices" => {
             let mut body = json!({
-                "source": args["source"].as_str().unwrap_or("builtin"),
+                "source": args["source"].as_str().unwrap_or("models_dev"),
                 "scope": args["scope"].as_str().unwrap_or("active"),
                 "overwrite": args["overwrite"].as_bool().unwrap_or(false),
                 "dry_run": args["dry_run"].as_bool().unwrap_or(true),
@@ -1064,12 +1064,12 @@ async fn handle_post(
                         "tools": { "listChanged": false }
                     },
                     "serverInfo": {
-                        "name": "wangguan-rs",
+                        "name": "prismgate",
                         "version": env!("CARGO_PKG_VERSION")
                     },
                     "instructions": match caller {
-                        Caller::Admin(_) => "Wangguan AI API Gateway MCP (Admin mode): inspect status/insights/requests, preview & update routing policies, run health probes, sync prices/upstreams, and test models.",
-                        Caller::Downstream { .. } => "Wangguan AI API Gateway MCP (Group Key mode): list available models, run chat completions, and generate images routed through this key's group.",
+                        Caller::Admin(_) => "PrismGate AI API Gateway MCP (Admin mode): inspect status/insights/requests, preview & update routing policies, run health probes, sync prices/upstreams, and test models.",
+                        Caller::Downstream { .. } => "PrismGate AI API Gateway MCP (Group Key mode): list available models, run chat completions, and generate images routed through this key's group.",
                     }
                 }),
             )
@@ -1114,19 +1114,19 @@ async fn handle_post(
     Ok(resp)
 }
 
-/// Stdio MCP bridge (`wangguan-rs --mcp`): forwards newline-delimited JSON-RPC 2.0
+/// Stdio MCP bridge (`prismgate --mcp`): forwards newline-delimited JSON-RPC 2.0
 /// between stdin/stdout and the running gateway's Streamable HTTP `/mcp` endpoint.
 pub async fn run_stdio(home: &Path) -> Result<()> {
-    let url = std::env::var("WG_MCP_URL").unwrap_or_else(|_| {
-        let port = std::env::var("WG_PORT").unwrap_or_else(|_| "8091".into());
+    let url = crate::env_var("PRISMGATE_MCP_URL", "WG_MCP_URL").unwrap_or_else(|| {
+        let port = crate::env_var("PRISMGATE_PORT", "WG_PORT").unwrap_or_else(|| "8091".into());
         format!("http://127.0.0.1:{port}/mcp")
     });
-    let token = match std::env::var("WG_MCP_TOKEN") {
-        Ok(t) if !t.trim().is_empty() => t.trim().to_owned(),
+    let token = match crate::env_var("PRISMGATE_MCP_TOKEN", "WG_MCP_TOKEN") {
+        Some(t) if !t.trim().is_empty() => t.trim().to_owned(),
         _ => std::fs::read_to_string(home.join("admin.token"))
             .with_context(|| {
                 format!(
-                    "Set WG_MCP_TOKEN or ensure {}/admin.token exists",
+                    "Set PRISMGATE_MCP_TOKEN (or WG_MCP_TOKEN) or ensure {}/admin.token exists",
                     home.display()
                 )
             })?

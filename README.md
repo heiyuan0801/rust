@@ -1,4 +1,4 @@
-# Wangguan 网关
+# PrismGate 网关
 
 Rust 网关和 React 管理台使用独立的本地数据库和凭据。管理台用管理员令牌登录，客户端用绑定分组的下游 Key 调用模型。两种凭据不能互换。
 
@@ -21,26 +21,26 @@ Rust 网关和 React 管理台使用独立的本地数据库和凭据。管理�
 
 ### 单程序发布（前后端合一）
 
-先构建 React 管理台，再编译 Rust Release 程序。编译时 `build.rs` 会自动把 `frontend/dist` 打包进二进制，启动后单端口同时提供 API 与完整管理台（也可通过 `WG_WEB_DIR` 覆盖静态目录）。
+先构建 React 管理台，再编译 Rust Release 程序。编译时 `build.rs` 会自动把 `frontend/dist` 打包进二进制，启动后单端口同时提供 API 与完整管理台（也可通过 `PRISMGATE_WEB_DIR` 或兼容变量 `WG_WEB_DIR` 覆盖静态目录）。
 
 ```sh
 pnpm --dir frontend install --frozen-lockfile
 pnpm --dir frontend build
 
 # SQLite 正式版
-cargo build --release --locked --bin wangguan-rs
+cargo build --release --locked --bin prismgate
 
 # PostgreSQL 正式版（可选）
-cargo build --release --locked --features postgres --bin wangguan-rs
+cargo build --release --locked --features postgres --bin prismgate
 ```
 
-常用运行环境变量（参考 `.env.example`）：
+常用运行环境变量（参考 `.env.example`，均向后兼容旧 `WG_*` 变量）：
 
-- `WG_HOST`：监听地址，默认 `127.0.0.1`；容器或反代部署可设为 `0.0.0.0`。
-- `WG_PORT`：监听端口，默认 `8091`。
-- `WG_HOME`：私有数据目录（权限 `0700`），保存 `master.key`、`admin.token` 和 SQLite 数据库。
-- `WG_WEB_DIR`：可选外部前端静态目录，未设置时直接使用内嵌管理台。
-- `WG_DATABASE_URL` / `WG_PG_SCHEMA`：PostgreSQL 版数据库连接串与模式名。
+- `PRISMGATE_HOST`：监听地址，默认 `127.0.0.1`；容器或反代部署可设为 `0.0.0.0`。
+- `PRISMGATE_PORT`：监听端口，默认 `8091`。
+- `PRISMGATE_HOME`：私有数据目录（权限 `0700`），保存 `master.key`、`admin.token` 和 SQLite 数据库。
+- `PRISMGATE_WEB_DIR`：可选外部前端静态目录，未设置时直接使用内嵌管理台。
+- `PRISMGATE_DATABASE_URL` / `PRISMGATE_PG_SCHEMA`：PostgreSQL 版数据库连接串与模式名。
 
 ### Docker Compose 部署
 
@@ -76,7 +76,7 @@ pnpm --dir frontend dev
 
 两个服务均绑定回环地址。其他设备和容器里的 127.0.0.1 指向它们自身。不要将开发服务器直接暴露到公网。
 
-首次运行自动生成 `admin.token`、`master.key` 和 `gateway.db`。macOS 默认放在 `~/Library/Application Support/Wangguan-RS/`，其他 Unix 系统默认放在 `~/.local/share/wangguan-rs/`。通过 `WG_HOME` 可以指定独立的私有数据目录，权限为 0700。调整 `WG_PORT` 后也要同步修改 Vite 的代理目标和控制台展示的 API 地址。
+首次运行自动生成 `admin.token`、`master.key` 和 `gateway.db`。macOS 默认放在 `~/Library/Application Support/PrismGate/`，其他 Unix 系统默认放在 `~/.local/share/prismgate/`（若已存在旧版 `Wangguan-RS` 目录会自动沿用）。通过 `PRISMGATE_HOME` 可以指定独立的私有数据目录，权限为 0700。调整 `PRISMGATE_PORT` 后也要同步修改 Vite 的代理目标和控制台展示的 API 地址。
 
 备份时停止写入，使用 SQLite 的备份功能保存数据库，并单独妥善保存主密钥和管理员令牌。丢失主密钥会导致现有上游凭据无法解密。不要把这些文件放进项目仓库。
 
@@ -89,7 +89,7 @@ pnpm --dir frontend dev
 5. 在客户端设置 Base URL 和下游 Key。先读模型列表，再发起推理。上游可能会对推理收费。
 
 ```sh
-curl -fsS http://127.0.0.1:8091/v1/models -H "Authorization: Bearer $WG_API_KEY"
+curl -fsS http://127.0.0.1:8091/v1/models -H "Authorization: Bearer $PRISMGATE_API_KEY"
 ```
 
 ## 转发和管理接口
@@ -103,13 +103,13 @@ curl -fsS http://127.0.0.1:8091/v1/models -H "Authorization: Bearer $WG_API_KEY"
 | `POST /admin/upstreams/{id}/sync` | 手动同步，失败保留原目录 |
 | `/admin/keys`、`/admin/keys/{id}` | 创建、改名、换组、启停、撤销 |
 | `GET /admin/requests` | 最近的转发尝试，支持 group_id、request_id、before、limit |
-| `POST /mcp`、`wangguan-rs --mcp` | 原生 MCP Server（Streamable HTTP 与 stdio 桥接），供 Claude Code / Codex / Cursor 等 Agent 调用 |
+| `POST /mcp`、`prismgate --mcp` | 原生 MCP Server（Streamable HTTP 与 stdio 桥接），供 Claude Code / Codex / Cursor 等 Agent 调用 |
 
 每条上游配置包含一把主密钥和可选的额外凭据，可加入多个分组。换地址须重新填写上游密钥。编辑接口支持 revision 乐观锁。管理端更新凭据时若没有指定模型，将按新密钥重新发现。
 
 ## 成本与健康管理
 
-每组可选择优先级轮询、最低成本、速度优先（TTFT/TPS）、性价比优先（价格+速度）、自适应、加权、稳定优先、主备或继承全局策略。优先级数字越小越先。最低成本与性价比模式优先比较预计采购总金额（支持通过 `POST /admin/procurement/sync-prices` 一键同步内置/OpenRouter/LiteLLM 官方价目表，并自动乘以各上游实时有效倍率推导真实采购价），无法核算时按有效倍率回退。支持按首字延迟阈值（`slow_ttft_ms`）与最低输出速度（`min_tps`）自动对慢站降权、开启 Prompt Cache 前缀粘性（`prompt_cache_sticky`）、设置单次最大输出上限（`max_output_tokens`）以及配置模型自动降级链（`model_fallbacks`）。上游可以手填采购倍率，也可选择 Sub2API 或 New API 每 5 分钟自动同步。余额小于或等于保留额时暂停选用，后续同步确认补足后自动恢复。
+每组可选择优先级轮询、最低成本、速度优先（TTFT/TPS）、性价比优先（价格+速度）、自适应、加权、稳定优先、主备或继承全局策略。优先级数字越小越先。最低成本与性价比模式优先比较预计采购总金额（支持通过 `POST /admin/procurement/sync-prices` 一键同步 [models.dev](https://github.com/anomalyco/models.dev) / 内置 / OpenRouter / LiteLLM 官方价目表，并自动乘以各上游实时有效倍率推导真实采购价），无法核算时按有效倍率回退。支持按首字延迟阈值（`slow_ttft_ms`）与最低输出速度（`min_tps`）自动对慢站降权、开启 Prompt Cache 前缀粘性（`prompt_cache_sticky`）、设置单次最大输出上限（`max_output_tokens`）以及配置模型自动降级链（`model_fallbacks`）。上游可以手填采购倍率，也可选择 Sub2API 或 New API 每 5 分钟自动同步。余额小于或等于保留额时暂停选用，后续同步确认补足后自动恢复。
 
 默认连续三次故障熔断，60 秒后允许一次试探。限流冷却 20 秒，鉴权异常冷却 60 秒。默认最多尝试三次。换站、换密钥、镜像和同站重试共用次数上限，流式内容发出后不会换站重放。主动探测会真正调用模型，默认关闭。各组可独立开启并设置间隔。接入步骤、API、调度记录与费用说明见[调度与上游计费](docs/routing.md)。
 

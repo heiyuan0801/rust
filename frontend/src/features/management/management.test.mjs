@@ -363,7 +363,7 @@ test('validates panel account, OAuth start/complete, notification channels, and 
     label: 'DAV',
     enabled: true,
     auto_upload: true,
-    webdavUrl: 'https://dav.example.com/dir/wangguan.json',
+    webdavUrl: 'https://dav.example.com/dir/prismgate.json',
     webdavUsername: 'alice',
     webdavPassword: 'secret-password',
   });
@@ -384,7 +384,7 @@ test('validates panel account, OAuth start/complete, notification channels, and 
   // Backup archive JSON validation
   assert.equal(h.parseBackupArchiveJson('{"format":"wrong","archive":"abc"}').ok, false);
   assert.equal(
-    h.parseBackupArchiveJson('{"format":"wangguan-config-v1","archive":"YWJj"}').ok,
+    h.parseBackupArchiveJson('{"format":"prismgate-config-v1","archive":"YWJj"}').ok,
     true
   );
 });

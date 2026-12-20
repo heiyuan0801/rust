@@ -122,7 +122,7 @@ type PendingConfirmAction =
 
 function formatEventMessage(kind: string, message: string) {
   if (kind === 'daily') {
-    const fields = /^Wangguan (\d{4}-\d{2}-\d{2}) \| requests (\d+) \| successful (\d+) \| failed (\d+) \| tokens (\d+) \| check-ins (\d+) \| check-in failures (\d+) \| cost \(nanos\) (null|\d+) \| revenue \(nanos\) (null|\d+)$/u.exec(message);
+    const fields = /^(?:PrismGate|Wangguan) (\d{4}-\d{2}-\d{2}) \| requests (\d+) \| successful (\d+) \| failed (\d+) \| tokens (\d+) \| check-ins (\d+) \| check-in failures (\d+) \| cost \(nanos\) (null|\d+) \| revenue \(nanos\) (null|\d+)$/u.exec(message);
     if (fields) {
       const [, day, requests, success, failed, tokens, checkins, errors, cost, sales] = fields;
       const amount = (n: string) => formatUsdNullable(nanosToDollars(n === 'null' ? null : Number(n)));
@@ -889,7 +889,7 @@ export function BackupPage() {
                       size="xs"
                       onClick={() =>
                         triggerJsonDownload(
-                          `wangguan-backup-${new Date().toISOString().slice(0, 10)}.json`,
+                          `prismgate-backup-${new Date().toISOString().slice(0, 10)}.json`,
                           fetchedArchive
                         )
                       }
@@ -931,7 +931,7 @@ export function BackupPage() {
                     id="ot-url"
                     value={otUrl}
                     onChange={(e) => setOtUrl(e.target.value)}
-                    placeholder="https://dav.example.com/backups/wangguan.json"
+                    placeholder="https://dav.example.com/backups/prismgate.json"
                     data-testid="backup-onetime-url"
                   />
                 </Field>
@@ -1004,7 +1004,7 @@ export function BackupPage() {
                   rows={4}
                   value={importJsonText}
                   onChange={(e) => setImportJsonText(e.target.value)}
-                  placeholder='{"format":"wangguan-config-v1","archive":"..."}'
+                  placeholder='{"format":"prismgate-config-v1","archive":"..."}'
                   className="font-mono text-xs"
                   data-testid="backup-import-textarea"
                 />
@@ -1210,7 +1210,7 @@ export function BackupPage() {
                     id="ch-dav-url"
                     value={webdavUrl}
                     onChange={(e) => setWebdavUrl(e.target.value)}
-                    placeholder="https://dav.example.com/backups/wangguan.json"
+                    placeholder="https://dav.example.com/backups/prismgate.json"
                     data-testid="backup-webdav-url"
                   />
                   <FieldDescription className="text-[11px]">

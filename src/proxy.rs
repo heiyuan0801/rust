@@ -396,7 +396,7 @@ impl Relay {
                     if candidate.selection.fallback
                         && let Ok(val) = HeaderValue::from_str(&candidate.model)
                     {
-                        headers.insert("x-wangguan-fallback-model", val);
+                        headers.insert("x-prismgate-fallback-model", val);
                     }
                     if input.download() {
                         headers.insert(

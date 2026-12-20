@@ -8,11 +8,15 @@ import { create } from 'zustand';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
-const THEME_STORAGE_KEY = 'wangguan.theme';
+const THEME_STORAGE_KEY = 'prismgate.theme';
+const LEGACY_THEME_STORAGE_KEY = 'wangguan.theme';
 
 function readInitialTheme(): ThemeMode {
   try {
-    const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(THEME_STORAGE_KEY) : null;
+    const saved =
+      typeof localStorage !== 'undefined'
+        ? (localStorage.getItem(THEME_STORAGE_KEY) ?? localStorage.getItem(LEGACY_THEME_STORAGE_KEY))
+        : null;
     if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
   } catch {
     // Ignore storage failures

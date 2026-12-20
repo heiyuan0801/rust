@@ -59,6 +59,7 @@ type SyncPriceResponse = {
   items: SyncPriceItem[];
 };
 const syncSources: [string, string][] = [
+  ['models_dev', 'models.dev 实时官方价目表（推荐，anomalyco/models.dev）'],
   ['builtin', '内置主流模型官价表（离线秒同步）'],
   ['openrouter', 'OpenRouter 实时官方价目表'],
   ['litellm', 'LiteLLM 社区价目表'],
@@ -71,7 +72,7 @@ const syncScopes: [string, string][] = [
 
 function PriceSyncSheet({ close }: { close: () => void }) {
   const qc = useQueryClient();
-  const [source, setSource] = useState('builtin');
+  const [source, setSource] = useState('models_dev');
   const [url, setUrl] = useState('');
   const [scope, setScope] = useState('active');
   const [overwrite, setOverwrite] = useState(false);
@@ -138,7 +139,7 @@ function PriceSyncSheet({ close }: { close: () => void }) {
                 data-testid="sync-url"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://openrouter.ai/api/v1/models"
+                placeholder="https://models.dev/api.json"
               />
             </Field>
           )}
