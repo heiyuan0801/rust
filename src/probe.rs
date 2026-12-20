@@ -88,6 +88,10 @@ pub(crate) async fn run(
                 "application/json"
             },
         )
+        .header(
+            header::USER_AGENT,
+            crate::fleet::user_agent_for(endpoint, model),
+        )
         .header(header::ACCEPT_ENCODING, "identity")
         .timeout(TIMEOUT)
         .send()

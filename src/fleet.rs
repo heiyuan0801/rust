@@ -21,6 +21,7 @@ pub(crate) const UA_CODEX: &str = "codex_cli_rs/0.114.0 (Mac OS 15.4.0; arm64) A
 pub(crate) const UA_CLAUDE: &str = "claude-cli/2.1.76 (external, cli)";
 pub(crate) const UA_DEEPSEEK: &str = "DeepSeek-CLI/1.2.0 OpenAI/Python 1.97.0";
 pub(crate) const UA_HERMES: &str = "Hermes-Agent/0.6.0 (Mac OS 15.4.0; arm64)";
+pub(crate) const UA_BROWSER: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36";
 pub(crate) const DEFAULT_USER_AGENT: &str = UA_CODEX;
 
 /// Pick a realistic mainstream client User-Agent matching the target protocol
@@ -41,6 +42,16 @@ pub(crate) fn user_agent_for(protocol: &str, model: &str) -> &'static str {
         UA_CODEX
     } else {
         UA_HERMES
+    }
+}
+
+/// Web Search endpoints (`/search`, `/alpha/search`) use a mainstream browser
+/// User-Agent so upstream search services and WAFs do not flag them as scripts.
+pub(crate) fn user_agent_for_request(endpoint: &str, protocol: &str, model: &str) -> &'static str {
+    if matches!(endpoint, "/search" | "/alpha/search") {
+        UA_BROWSER
+    } else {
+        user_agent_for(protocol, model)
     }
 }
 
@@ -529,6 +540,18 @@ mod tests {
         assert_eq!(user_agent_for("openai", "claude-opus-4-6"), UA_CLAUDE);
         assert_eq!(user_agent_for("openai", "deepseek-v4.1-flash"), UA_DEEPSEEK);
         assert_eq!(user_agent_for("openai", "glm-5.3-flash"), UA_HERMES);
+        assert_eq!(
+            user_agent_for_request("/search", "openai", "sonar"),
+            UA_BROWSER
+        );
+        assert_eq!(
+            user_agent_for_request("/alpha/search", "openai", "gpt-6.3-astra"),
+            UA_BROWSER
+        );
+        assert_eq!(
+            user_agent_for_request("/chat/completions", "openai", "gpt-6.3-astra"),
+            UA_CODEX
+        );
 
         let mut headers = BTreeMap::new();
         headers.insert("User-Agent".into(), "custom-agent/1.0".into());

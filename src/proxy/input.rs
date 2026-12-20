@@ -688,8 +688,11 @@ impl Input {
         if !c.has_custom_ua {
             builder = builder.header(
                 header::USER_AGENT,
-                crate::fleet::user_agent_for(&c.protocol, &c.model),
+                crate::fleet::user_agent_for_request(self.endpoint, &c.protocol, &c.model),
             );
+        }
+        if matches!(self.endpoint, "/search" | "/alpha/search") {
+            builder = builder.header(header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8");
         }
         if self.method == Method::POST {
             if image_bridge {

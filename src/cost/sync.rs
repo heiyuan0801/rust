@@ -178,12 +178,13 @@ async fn fetch_feed_json(url: Url) -> Result<Value, ApiError> {
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
-        .user_agent(crate::fleet::UA_HERMES)
+        .user_agent(crate::fleet::UA_BROWSER)
         .build()
         .map_err(|_| ApiError::internal())?;
     let resp = client
         .get(url)
         .header(reqwest::header::ACCEPT, "application/json")
+        .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
         .send()
         .await
         .map_err(|_| ApiError::upstream("拉取远程价目表失败，请检查网络连接或地址"))?;

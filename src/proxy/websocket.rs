@@ -249,7 +249,7 @@ type Upstream = WebSocketStream<reqwest::Upgraded>;
 
 async fn handshake(c: &Candidate, path: &str) -> Result<Upstream, Outcome> {
     let key = generate_key();
-    let request = c
+    let mut request = c
         .client
         .get(format!("{}{path}", c.base_url))
         .query(&[("model", &c.model)])
@@ -259,6 +259,12 @@ async fn handshake(c: &Candidate, path: &str) -> Result<Upstream, Outcome> {
         .header(header::CONNECTION, "Upgrade")
         .header(header::SEC_WEBSOCKET_VERSION, "13")
         .header(header::SEC_WEBSOCKET_KEY, &key);
+    if !c.has_custom_ua {
+        request = request.header(
+            header::USER_AGENT,
+            crate::fleet::user_agent_for(&c.protocol, &c.model),
+        );
+    }
     let response = request
         .send()
         .await
