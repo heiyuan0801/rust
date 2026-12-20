@@ -603,11 +603,9 @@ impl AppState {
                 ))
             });
         let mut model_chain: Vec<(usize, String)> = vec![(0, model.to_owned())];
-        if !estimate.image {
-            for (idx, fb) in policy.fallback_models(model).into_iter().enumerate() {
-                if access.is_none_or(|a| a.allows_model(fb)) {
-                    model_chain.push((idx + 1, fb.to_owned()));
-                }
+        for (idx, fb) in policy.fallback_models(model).into_iter().enumerate() {
+            if access.is_none_or(|a| a.allows_model(fb)) {
+                model_chain.push((idx + 1, fb.to_owned()));
             }
         }
         let mut ranks = Vec::new();

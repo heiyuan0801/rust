@@ -1,4 +1,4 @@
-// 职责: 展示不需要登录的分组调度状态、成功率和最近 24 个小时的历史。
+// 职责: 展示不需要登录的分组调度状态、成功率和最近 24 个小时的历史（支持列表模式与单列模式切换）。
 // 关联文件:
 //   frontend/src/main.tsx
 //   frontend/src/components/app-shell.tsx
@@ -9,7 +9,7 @@
 //   只读汇总接口，不带管理凭据。没有请求或探测的时段必须留空，不能算成功。
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Activity, ArrowUpRight, RefreshCw, TriangleAlert } from 'lucide-react';
+import { Activity, ArrowUpRight, List, RefreshCw, Rows3, TriangleAlert } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert';
@@ -17,6 +17,19 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
+
+const LAYOUT_KEY = 'wg_status_layout_mode';
+type LayoutMode = 'list' | 'single';
+
+function readInitialLayout(): LayoutMode {
+  try {
+    const saved = window.localStorage.getItem(LAYOUT_KEY);
+    if (saved === 'list' || saved === 'single') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'list';
+}
 
 const states = {
   healthy: ['正常', 'bg-emerald-500'],
@@ -46,6 +59,8 @@ const stamp = (s: number) =>
     hour: '2-digit',
     minute: '2-digit',
   });
+const formatLatency = (ms: number | null) =>
+  ms === null ? '—' : ms >= 1000 ? (ms / 1000).toFixed(2) + ' s' : ms + ' ms';
 const color = (rate: number | null) =>
   rate == null ? 'bg-muted' : rate === 100 ? 'bg-emerald-500' : rate === 0 ? 'bg-red-500' : 'bg-amber-500';
 const issue = (g: Group) => g.state === 'partial' || g.state === 'down';
@@ -55,6 +70,7 @@ const legend = [
   ['全部失败', 0],
   ['无数据', null],
 ] as const;
+
 function StatusCard({ group: g, start }: { group: Group; start: number }) {
   const [focus, setFocus] = useState<number | null>(null);
   const [label, dot] = states[g.state];
@@ -70,18 +86,11 @@ function StatusCard({ group: g, start }: { group: Group; start: number }) {
         </Badge>
       </CardHeader>
       <CardContent className="space-y-4 px-4 sm:px-6">
-        <dl className="grid grid-cols-3 gap-1">
+        <dl className="grid grid-cols-3 gap-2">
           {[
             ['可调度站点', g.ready + ' / ' + g.sites],
             ['成功率', g.success_rate == null ? '—' : g.success_rate + '%'],
-            [
-              '平均耗时',
-              g.latency_ms === null
-                ? '—'
-                : g.latency_ms >= 1000
-                  ? (g.latency_ms / 1000).toFixed(2) + ' s'
-                  : g.latency_ms + ' ms',
-            ],
+            ['平均耗时', formatLatency(g.latency_ms)],
           ].map(([key, value]) => (
             <div key={key}>
               <dt className="text-xs text-muted-foreground">{key}</dt>
@@ -136,8 +145,91 @@ function StatusCard({ group: g, start }: { group: Group; start: number }) {
   );
 }
 
+function StatusListRow({ group: g, start }: { group: Group; start: number }) {
+  const [focus, setFocus] = useState<number | null>(null);
+  const [label, dot] = states[g.state];
+  const desc = (i: number) =>
+    stamp(start + i * 3600) + ' 起 · ' + (g.history[i] === null ? '无数据' : '成功率 ' + g.history[i] + '%');
+  return (
+    <div className="space-y-2.5 px-4 py-3.5 sm:px-5" data-testid="status-group">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className={cn('size-2.5 shrink-0 rounded-full', dot)} aria-hidden="true" />
+          <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{g.name}</span>
+          <Badge variant="outline" className="shrink-0 text-[11px] font-normal">
+            {label}
+          </Badge>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs tabular-nums text-muted-foreground">
+          <span>
+            站点 <strong className="font-medium text-foreground">{g.ready}/{g.sites}</strong>
+          </span>
+          <span>
+            成功率{' '}
+            <strong className="font-medium text-foreground">
+              {g.success_rate == null ? '—' : g.success_rate + '%'}
+            </strong>
+          </span>
+          <span>
+            耗时 <strong className="font-medium text-foreground">{formatLatency(g.latency_ms)}</strong>
+          </span>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+        <div
+          className="grid min-w-0 flex-1 grid-cols-[repeat(24,minmax(0,1fr))] gap-0.5"
+          aria-label="每小时成功率"
+          onMouseLeave={() => setFocus(null)}
+        >
+          {g.history.map((rate, i) => (
+            <button
+              type="button"
+              key={start + i}
+              className={cn(
+                'h-5 rounded-[2px] outline-offset-1 transition-opacity hover:opacity-75',
+                color(rate),
+                focus === i && 'ring-1 ring-foreground ring-offset-1 ring-offset-background'
+              )}
+              aria-label={desc(i)}
+              onFocus={() => setFocus(i)}
+              onBlur={() => setFocus(null)}
+              onClick={() => setFocus(i)}
+              onMouseEnter={() => setFocus(i)}
+            />
+          ))}
+        </div>
+        <div
+          className="shrink-0 text-[11px] text-muted-foreground sm:w-44 sm:text-right"
+          aria-live="polite"
+        >
+          {focus != null
+            ? desc(focus)
+            : g.state === 'empty'
+              ? '暂无已启用站点'
+              : g.last_observed
+                ? '观测于 ' + time(g.last_observed)
+                : '本时段暂无观测'}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function StatusPage() {
   const [filter, setFilter] = useState('all');
+  const [layout, setLayout] = useState<LayoutMode>(readInitialLayout);
+
+  const changeLayout = (value: string) => {
+    const next: LayoutMode = value === 'single' ? 'single' : 'list';
+    setLayout(next);
+    try {
+      window.localStorage.setItem(LAYOUT_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   const report = useQuery({
     queryKey: ['public', 'groups'],
     queryFn: async ({ signal }) => {
@@ -161,7 +253,7 @@ export function StatusPage() {
   const rows = filter === 'all' ? groups : issues;
   return (
     <main className="min-h-svh bg-muted/25" data-testid="status-page">
-      <div className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:space-y-8 sm:px-8 sm:py-10">
+      <div className="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:space-y-8 sm:px-8 sm:py-10">
         <header className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-semibold tracking-tight">
             <Activity className="size-5" />
@@ -211,13 +303,27 @@ export function StatusPage() {
         ) : (
           report.data && (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <Tabs value={filter} onValueChange={setFilter}>
-                  <TabsList>
-                    <TabsTrigger value="all">全部 {groups.length}</TabsTrigger>
-                    <TabsTrigger value="issues">异常 {issues.length}</TabsTrigger>
-                  </TabsList>
-                </Tabs>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Tabs value={filter} onValueChange={setFilter}>
+                    <TabsList>
+                      <TabsTrigger value="all">全部 {groups.length}</TabsTrigger>
+                      <TabsTrigger value="issues">异常 {issues.length}</TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                  <Tabs value={layout} onValueChange={changeLayout}>
+                    <TabsList aria-label="视图模式">
+                      <TabsTrigger value="list" data-testid="status-layout-list" className="gap-1.5">
+                        <List className="size-3.5" />
+                        列表
+                      </TabsTrigger>
+                      <TabsTrigger value="single" data-testid="status-layout-single" className="gap-1.5">
+                        <Rows3 className="size-3.5" />
+                        单列
+                      </TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                </div>
                 <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
                   {legend.map(([label, n]) => (
                     <span key={label} className="flex items-center gap-1">
@@ -229,16 +335,26 @@ export function StatusPage() {
                   ))}
                 </div>
               </div>
-              <div className={cn('grid min-w-0 gap-4', rows.length > 1 && 'md:grid-cols-2')}>
-                {rows.map((g) => (
-                  <StatusCard key={g.name} group={g} start={report.data.start} />
-                ))}
-                {rows.length === 0 && (
-                  <Card className="p-10 text-center text-sm text-muted-foreground">
-                    {filter === 'all' ? '暂无分组' : '当前没有异常分组'}
-                  </Card>
-                )}
-              </div>
+              {rows.length === 0 ? (
+                <Card className="p-10 text-center text-sm text-muted-foreground shadow-none">
+                  {filter === 'all' ? '暂无分组' : '当前没有异常分组'}
+                </Card>
+              ) : layout === 'list' ? (
+                <Card
+                  className="divide-y overflow-hidden py-0 shadow-none"
+                  data-testid="status-view-list"
+                >
+                  {rows.map((g) => (
+                    <StatusListRow key={g.name} group={g} start={report.data.start} />
+                  ))}
+                </Card>
+              ) : (
+                <div className="grid min-w-0 grid-cols-1 gap-4" data-testid="status-view-single">
+                  {rows.map((g) => (
+                    <StatusCard key={g.name} group={g} start={report.data.start} />
+                  ))}
+                </div>
+              )}
               <footer className="text-xs leading-5 text-muted-foreground">
                 色条涵盖当前小时和此前 23
                 小时。点击可查看各时段成功率。请求重试后只统计最终结果，主动探测单独计入。平均耗时仅统计成功样本。
